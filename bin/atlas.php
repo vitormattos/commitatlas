@@ -19,25 +19,8 @@ try {
         case 'collect':
             $max = max(0,(int) ($argv[2] ?? 2));
             $latest = (new DateTimeImmutable('now UTC'))->modify('-3 hours')->setTime((int) gmdate('G',time()-10800),0);
-            $floor = $latest->modify('-364 days');
-            $targets = [];
-            // Recent gaps first, then historical gaps. Every successful hour is durable.
-            for ($i=0;$i<24 && count($targets)<$max;++$i) {
-                $hour = $latest->modify("-$i hours")->format('Y-m-d\TH:00:00\Z');
-                if (!$archive->hasHour($hour)) {
-                    $targets[] = $hour;
-                }
-            }
-            $cursor = $db->meta('backfill_hour', $latest->modify('-24 hours')->format('Y-m-d\TH:00:00\Z'));
-            $date = new DateTimeImmutable($cursor);
-            while ($date >= $floor && count($targets)<$max) {
-                $hour = $date->format('Y-m-d\TH:00:00\Z');
-                if (!$archive->hasHour($hour) && !in_array($hour,$targets,true)) {
-                    $targets[] = $hour;
-                }
-                $date = $date->modify('-1 hour');
-            }
-            // Checkpoints, rather than the cursor, decide completion. Failed historical hours are retried.
+            // Scan the bounded rolling window, so missed hours after an outage cannot fall through a cursor gap.
+            $targets = $archive->pendingHours($latest,$max);
             $errors = 0;
             foreach ($targets as $hour) {
                 try {
@@ -45,6 +28,7 @@ try {
                     echo "$hour: $n observed events\n";
                 } catch (Throwable $e) {
                     ++$errors;
+                    $archive->deferHour($hour);
                     fwrite(STDERR, "$hour: ".$e->getMessage()."\n");
                 }
             }

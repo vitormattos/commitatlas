@@ -23,6 +23,14 @@ try {
     $bad=$dir.'/bad.gz';file_put_contents($bad,'broken');
     try{$archive->ingest('2000-01-01T00:00:00Z','fixture',$bad);throw new LogicException('Truncated archive accepted');}catch(RuntimeException){}
     check(!$archive->hasHour('2000-01-01T00:00:00Z'),'No false checkpoint');
+    $gapDb=new Database(':memory:');
+    $gapArchive=new Archive($gapDb,new Http());
+    $latest=new DateTimeImmutable('2026-01-04T12:00:00Z');
+    $first=$gapArchive->pendingHours($latest,27,3,1000);
+    check(count($first)===27 && $first[26]==='2026-01-03T10:00:00Z','Discover gaps older than 24h');
+    $gapArchive->deferHour($first[0],1000);
+    check($gapArchive->pendingHours($latest,1,3,1001)[0]===$first[1],'Failed hour must not block later work');
+    check($gapArchive->pendingHours($latest,1,3,2000)[0]===$first[0],'Failed hour becomes eligible again');
     $stmt=$db->actorStatement();
     for($i=3;$i<=260;++$i)$stmt->execute(['id'=>$i,'login'=>'user-'.$i,'bot'=>0,'seen'=>$date,'source'=>'fixture']);
     $db->pdo->exec("UPDATE actors SET country='BR',commits=50000,contributions=60000,all_contributions=70000,metrics_at='2026-01-01',status='ok' WHERE id=1");

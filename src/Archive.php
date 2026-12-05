@@ -16,6 +16,36 @@ final class Archive
         return (bool) $s->fetchColumn();
     }
 
+    public function pendingHours(\DateTimeImmutable $latest, int $limit, int $days = 365, ?int $now = null): array
+    {
+        if ($limit <= 0 || $days <= 0) {
+            return [];
+        }
+        $latest = $latest->setTimezone(new \DateTimeZone('UTC'))->setTime((int)$latest->setTimezone(new \DateTimeZone('UTC'))->format('G'),0);
+        $floor = $latest->modify('-'.($days*24-1).' hours');
+        $format = 'Y-m-d\\TH:00:00\\Z';
+        $stmt = $this->db->pdo->prepare('SELECT hour FROM hours WHERE hour BETWEEN ? AND ? UNION SELECT hour FROM archive_failures WHERE hour BETWEEN ? AND ? AND next_attempt > ?');
+        $stmt->execute([$floor->format($format),$latest->format($format),$floor->format($format),$latest->format($format),$now ?? time()]);
+        $skip = array_fill_keys($stmt->fetchAll(\PDO::FETCH_COLUMN),true);
+        $pending = [];
+        for ($date=$latest; $date >= $floor && count($pending)<$limit; $date=$date->modify('-1 hour')) {
+            $hour=$date->format($format);
+            if (!isset($skip[$hour])) {
+                $pending[]=$hour;
+            }
+        }
+        return $pending;
+    }
+
+    public function deferHour(string $hour, ?int $now = null): void
+    {
+        $stmt=$this->db->pdo->prepare('SELECT failures FROM archive_failures WHERE hour=?');
+        $stmt->execute([$hour]);
+        $failures=min(20,(int)$stmt->fetchColumn()+1);
+        $stmt=$this->db->pdo->prepare('INSERT INTO archive_failures VALUES (?,?,?) ON CONFLICT(hour) DO UPDATE SET failures=excluded.failures,next_attempt=excluded.next_attempt');
+        $stmt->execute([$hour,$failures,($now ?? time())+min(86400,300*(2**min(9,$failures)))]);
+    }
+
     public function download(string $hour): int
     {
         if ($this->hasHour($hour)) {
@@ -106,6 +136,7 @@ SQL);
             }
             $s = $pdo->prepare('INSERT INTO hours VALUES (?,?,?,?,?)');
             $s->execute([$hour,$source,$total,filesize($file),hash_file('sha256',$file)]);
+            $pdo->prepare('DELETE FROM archive_failures WHERE hour=?')->execute([$hour]);
             $pdo->commit();
             return $total;
         } catch (\Throwable $e) {
