@@ -126,6 +126,8 @@ SQL);
             $stmt=$pdo->prepare('DELETE FROM daily WHERE day<?');$stmt->execute([$start]);$days=$stmt->rowCount();
             $stmt=$pdo->prepare('DELETE FROM hours WHERE hour<?');$stmt->execute([$floor]);$hours=$stmt->rowCount();
             $stmt=$pdo->prepare('DELETE FROM archive_failures WHERE hour<?');$stmt->execute([$floor]);
+            $stmt=$pdo->prepare('DELETE FROM metric_parts WHERE window_end<?');
+            $stmt->execute([gmdate('Y-m-d\\TH:i:s\\Z',time()-7*86400)]);
             $pdo->exec('DROP TABLE IF EXISTS snapshots');
             $pdo->exec('DROP INDEX IF EXISTS actors_queue');
             $pdo->exec('DROP INDEX IF EXISTS actors_unmeasured_seen');

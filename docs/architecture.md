@@ -10,7 +10,7 @@
 
 ## Data flow
 
-Pinned checkpoint -> independent archive delta + serial REST/GraphQL enrichment -> transactional merge -> daily history and incremental rolling totals -> gzip paginated JSON -> Jigsaw -> GitHub Pages.
+Pinned checkpoint -> compact archive plan + bounded API work plan -> independent archive and API deltas -> generation-checked transactional merge -> daily history and incremental rolling totals -> gzip paginated JSON -> Jigsaw -> GitHub Pages.
 
 Every observed account remains discoverable, even when metrics are missing or zero. Numeric IDs deduplicate discovery; account renames are checked via REST. GraphQL results are isolated by alias and failed batches split recursively; single failures retry with separated fields and backoff. Last successful counts and window dates are preserved. REST enumeration starts from ID 0 and is incremental; eventual coverage depends on API quotas, new account growth and ongoing operation.
 
@@ -24,12 +24,12 @@ Initial pipeline is deliberately bounded per run, not per ranking. GitHub API qu
 
 OpenDigger may produce hundreds of MB per hour; it is now preferred from 2026-09-06. GH Archive is used before that date and remains an explicit alternative, with known capture gaps. For larger coverage, import deduplicated data using a dedicated collector, durable object storage, and partitioned PostgreSQL/ClickHouse or analytical Parquet. Keep static UI on Pages; move JSON shards to object storage with CORS and immutable versioned manifests. Do not work around GitHub rate limits by rotating credentials.
 
-GitHub Pages is limited to 1 GB; do not silently truncate rankings or provision additional paid storage. This configuration uses the latest two verified GitHub Actions state/plan pairs, with 90-day expiry, and removes merged temporary artifacts. State checkpoints precede export. The public site publishes the latest sample with per-user dates and coverage. Expired daily rows and obsolete GraphQL snapshot history are discarded; current daily totals are required for exact rolling-window expiry. There is no indefinite historical snapshot archive.
+GitHub Pages is limited to 1 GB; do not silently truncate rankings or provision additional paid storage. This configuration uses the latest two verified GitHub Actions checkpoint/plan sets, with 90-day expiry, and removes merged temporary artifacts. State checkpoints precede export. The public site publishes the latest sample with per-user dates and coverage. Expired daily rows and obsolete GraphQL snapshot history are discarded; current daily totals are required for exact rolling-window expiry. There is no indefinite historical snapshot archive.
 
 ## Further validation
 
 - Compare measured throughput and API error rates over full adaptive cycles, including very expensive accounts.
 - Continue extending fixture tests for partial GraphQL responses, timeouts, rate limits, rename handling, and extreme activity.
 - Comparative archive quality checks, source manifests and cross-hour duplicate detection.
-- Durable checkpoint storage, independent scheduler and horizontal workers if the backlog requires them.
+- Continue within GitHub Actions and Pages without paid storage; measure capacity before changing any infrastructure.
 - Verify opt-out against older state artifacts and cached copies; a GitHub Pages update cannot retract third-party copies.

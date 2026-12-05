@@ -82,6 +82,7 @@ final class Exporter
                 'metrics_are_github_contribution_samples'=>true,
             ],'metrics'=>self::METRICS,'regions'=>[],
             'partial_samples'=>(int)$pdo->query('SELECT COUNT(*) FROM metric_parts')->fetchColumn(),
+            'last_api_merge'=>json_decode($this->db->meta('last_api_merge','null'),true),
             'last_profiles'=>json_decode($this->db->meta('last_profiles','null'),true),
             'last_discover'=>json_decode($this->db->meta('last_discover','null'),true),
             'last_refresh'=>json_decode($this->db->meta('last_refresh','null'),true),

@@ -42,6 +42,7 @@ jobs:
     outputs:
       base_run: ${{ steps.base.outputs.run }}
       plan_ready: ${{ steps.base.outputs.plan_ready }}
+      api_plan_ready: ${{ steps.base.outputs.api_plan_ready }}
     steps:
       - name: Pin the newest complete checkpoint
         id: base
@@ -49,7 +50,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=atlas-state&per_page=100" --jq '[.artifacts[] | select(.expired == false)] | sort_by(.created_at) | last | .workflow_run.id // empty')
+          state=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=atlas-state&per_page=100" --jq '[.artifacts[] | select(.expired == false)] | sort_by(.created_at, .id) | last // {}')
+          run=$(jq -r '.workflow_run.id // empty' <<< "$state")
+          state_created=$(jq -r '.created_at // empty' <<< "$state")
           if [ -z "$run" ]; then
             # Never silently reset a previously published index after artifact expiration.
             owner=$(printf '%s' "$GITHUB_REPOSITORY" | cut -d/ -f1)
@@ -66,9 +69,14 @@ jobs:
           echo "run=$run" >> "$GITHUB_OUTPUT"
           plan_ready=false
           if [ -n "$run" ]; then
-            plan_ready=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts?name=atlas-plan" --jq 'any(.artifacts[]; .expired == false)')
+            plan_ready=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts?name=atlas-plan" | jq --arg created "$state_created" 'any(.artifacts[]; .expired == false and .created_at >= $created)')
           fi
           echo "plan_ready=$plan_ready" >> "$GITHUB_OUTPUT"
+          api_plan_ready=false
+          if [ -n "$run" ]; then
+            api_plan_ready=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts?name=atlas-api-plan" | jq --arg created "$state_created" 'any(.artifacts[]; .expired == false and .created_at >= $created)')
+          fi
+          echo "api_plan_ready=$api_plan_ready" >> "$GITHUB_OUTPUT"
   archive:
     needs: prepare
     runs-on: ubuntu-latest
@@ -106,7 +114,7 @@ jobs:
           FULL: ${{ github.event_name == 'schedule' || inputs.mode == 'full' }}
         run: |
           if [ "$FULL" = true ]; then
-            php -d memory_limit=512M bin/atlas.php collect-delta state/delta.sqlite 72 1500 12 2 || echo "::warning::Some archive work failed; preserving successful hours"
+            php -d memory_limit=512M bin/atlas.php collect-delta state/delta.sqlite 144 1500 24 2 || echo "::warning::Some archive work failed; preserving successful hours"
           else
             php -d memory_limit=512M bin/atlas.php collect-delta state/delta.sqlite 4 240 2 2 || echo "::warning::Some archive work failed; preserving successful hours"
           fi
@@ -168,26 +176,53 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/runtime
+      - name: Restore bounded API work plan
+        if: needs.prepare.outputs.api_plan_ready == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_RUN: ${{ needs.prepare.outputs.base_run }}
+        run: |
+          set -euo pipefail
+          mkdir -p state
+          gh run download "$BASE_RUN" -n atlas-api-plan -D state --repo "$GITHUB_REPOSITORY"
+          php -r '$db=new PDO("sqlite:state/atlas-api-plan.sqlite"); if($db->query("PRAGMA quick_check")->fetchColumn()!=="ok") exit(1);'
+          mv state/atlas-api-plan.sqlite state/atlas.sqlite
       - uses: ./.github/actions/restore
+        if: needs.prepare.outputs.api_plan_ready != 'true'
         with:
           base-run: ${{ needs.prepare.outputs.base_run }}
           token: ${{ github.token }}
-      - name: Enumerate public users and refresh contribution samples
+      - name: Enrich cached profiles then enumerate public users
         env:
           GITHUB_TOKEN: ${{ github.token }}
           FULL: ${{ github.event_name == 'schedule' || inputs.mode == 'full' }}
         run: |
+          # REST discovery must be last. An identity not present in the work
+          # plan might already have a valid cached sample in the full base.
           if [ "$FULL" = true ]; then
-            php bin/atlas.php discover 500 180 || echo "::warning::REST discovery incomplete"
             php bin/atlas.php profiles 4000 120 || echo "::warning::Identity enrichment incomplete"
             php bin/atlas.php refresh 6000 2400 || echo "::warning::GraphQL refresh incomplete"
+            php bin/atlas.php discover 500 180 || echo "::warning::REST discovery incomplete"
           else
-            php bin/atlas.php discover 10 45 || echo "::warning::REST discovery incomplete"
             php bin/atlas.php profiles 512 20 || echo "::warning::Identity enrichment incomplete"
             php bin/atlas.php refresh 600 180 || echo "::warning::GraphQL refresh incomplete"
+            php bin/atlas.php discover 10 45 || echo "::warning::REST discovery incomplete"
           fi
           test -s state/atlas.sqlite
+      - name: Seal only modified API records
+        if: needs.prepare.outputs.api_plan_ready == 'true'
+        run: php bin/atlas.php api-seal state/atlas-api-delta.sqlite
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: needs.prepare.outputs.api_plan_ready == 'true'
+        with:
+          name: atlas-api-delta
+          path: state/atlas-api-delta.sqlite
+          retention-days: 1
+          overwrite: true
+          if-no-files-found: error
+      # Migration/restore fallback: the older checkpoint may not yet have a plan.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: needs.prepare.outputs.api_plan_ready != 'true'
         with:
           name: atlas-metrics
           path: state/atlas.sqlite
@@ -204,22 +239,30 @@ jobs:
       actions: read
     outputs:
       pages_ready: ${{ steps.build.outputs.pages_ready }}
-      checkpoint_ready: ${{ steps.checkpoint.outcome == 'success' && steps.plan_upload.outcome == 'success' }}
+      checkpoint_ready: ${{ steps.checkpoint.outcome == 'success' && steps.plan_upload.outcome == 'success' && steps.api_plan_upload.outcome == 'success' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
       - uses: ./.github/actions/runtime
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        if: needs.refresh.result == 'success'
+        if: needs.refresh.result == 'success' && needs.prepare.outputs.api_plan_ready != 'true'
         with:
           name: atlas-metrics
           path: state
       - uses: ./.github/actions/restore
-        if: needs.refresh.result != 'success'
+        if: needs.refresh.result != 'success' || needs.prepare.outputs.api_plan_ready == 'true'
         with:
           base-run: ${{ needs.prepare.outputs.base_run }}
           token: ${{ github.token }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        if: needs.refresh.result == 'success' && needs.prepare.outputs.api_plan_ready == 'true'
+        with:
+          name: atlas-api-delta
+          path: state
+      - name: Merge API changes against the pinned generation
+        if: needs.refresh.result == 'success' && needs.prepare.outputs.api_plan_ready == 'true'
+        run: php -d memory_limit=512M bin/atlas.php api-merge state/atlas-api-delta.sqlite
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         if: needs.archive.result == 'success'
         with:
@@ -272,10 +315,20 @@ jobs:
           retention-days: 90
           overwrite: true
           if-no-files-found: error
+      - name: Prepare bounded API work plan for next cycle
+        run: php -d memory_limit=512M bin/atlas.php api-plan state/atlas-api-plan.sqlite
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        id: api_plan_upload
+        with:
+          name: atlas-api-plan
+          path: state/atlas-api-plan.sqlite
+          retention-days: 90
+          overwrite: true
+          if-no-files-found: error
       - name: Export all positions with gzip shards
         run: |
           php -d memory_limit=512M bin/atlas.php export state/public > state/manifest-summary.json
-          jq '{accounts,metrics_known,metrics_fresh,profiles_checked,archive,archive_failures,rest_cursor,last_discover,last_profiles,last_collect,last_refresh,export}' state/manifest-summary.json
+          jq '{accounts,metrics_known,metrics_fresh,profiles_checked,archive,archive_failures,rest_cursor,last_discover,last_profiles,last_collect,last_refresh,last_api_merge,export}' state/manifest-summary.json
           jq -e '.accounts > 0' state/manifest-summary.json
       - name: Build static site
         id: build

@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
 require dirname(__DIR__).'/vendor/autoload.php';
-use CommitAtlas\{Archive,ArchiveRunner,BulkImport,Country,Database,Delta,Exporter,GitHub,GitHubApi,Http,Reconcile,ReviewRepair};
+use CommitAtlas\{Archive,ArchiveRunner,BulkImport,Country,Database,Delta,Exporter,GitHub,GitHubApi,Http,MetricsDelta,Reconcile,ReviewRepair};
 function check(bool $value,string $message):void { if(!$value)throw new RuntimeException($message); }
 $db=new Database(':memory:');
 $archive=new Archive($db,new Http());
@@ -362,6 +362,69 @@ try {
     $fallbackDb->pdo->exec('UPDATE actors SET next_attempt=0 WHERE id=200');
     $fs=(new GitHub($fallbackDb,$fallback))->refresh(1,20);
     check($fs['updated']===1 && $fs['cached_fields_reused']===2,'Only failed field is needed on next retry');
+    // Compact API work must preserve authoritative event aggregates and
+    // samples for identities that exist outside its bounded candidate list.
+    $apiBase=new Database($dir.'/api-base.sqlite');
+    $now=gmdate('Y-m-d\\TH:i:s\\Z');
+    $st=$apiBase->actorStatement();
+    foreach([1001,1002,1003,1004,1005] as $id){
+        $st->execute(['id'=>$id,'login'=>'api-'.$id,'bot'=>0,'seen'=>$now,'source'=>'fixture']);
+    }
+    $apiBase->pdo->prepare("UPDATE actors SET metrics_at=?,profile_at=?,window_end=?,commits=987,contributions=990,all_contributions=990,country='BR',status='ok' WHERE id IN (1003,1004,1005)")->execute([$now,$now,$now]);
+    $apiBase->pdo->prepare('INSERT INTO daily VALUES (1001,?,100,80,4,2,1)')->execute([gmdate('Y-m-d')]);
+    $apiBase->pdo->prepare('INSERT INTO daily VALUES (1003,?,30,20,2,1,1)')->execute([gmdate('Y-m-d')]);
+    $apiBase->syncRolling();
+    $apiBase->pdo->prepare('INSERT INTO metric_parts VALUES (1001,?,?,10,NULL,NULL,?)')->execute([gmdate('Y-m-d',time()-365*86400).'T00:00:00Z',gmdate('Y-m-d',time()-86400).'T23:59:59Z',$now]);
+    $apiBase->pdo->exec("INSERT INTO actor_nodes VALUES (1001,'old-node',0),(1003,'already-known',0)");
+    $apiBase->setMeta('checkpoint_generation','base-001');
+    $apiBase->setMeta('users_since','998');
+    $apiBase->setMeta('last_collect','archive-meta');
+    $apiBase->suppress([1006]);
+    $apiPlanPath=$dir.'/api-plan.sqlite';
+    $planStats=MetricsDelta::plan($apiBase,$apiPlanPath,2,2);
+    $work=new Database($apiPlanPath);
+    check($planStats['planned']===2,'Only due candidates included, not fresh measured users');
+    check((int)$work->pdo->query('SELECT count(*) FROM daily')->fetchColumn()===0,'No raw daily history transferred to API worker');
+    check((int)$work->pdo->query('SELECT count(*) FROM metric_parts')->fetchColumn()===1,'Partial query cache copied');
+    check($work->meta('users_since')==='998' && $work->meta('last_collect')==='','Only API-owned metadata copied');
+    check((int)$work->pdo->query('SELECT count(*) FROM suppressed')->fetchColumn()===1,'Opt-outs preserved in API plan');
+    // Completed sample removes its partial row, renews its node and identity.
+    $work->pdo->exec("UPDATE actors SET login='renamed-1001',country='FR',commits=20,contributions=24,all_contributions=24,status='ok' WHERE id=1001");
+    $work->pdo->exec("UPDATE actor_nodes SET node_id='renewed' WHERE actor_id=1001");
+    $work->pdo->exec('DELETE FROM metric_parts WHERE actor_id=1001');
+    // An identity discovered at the end may already exist in the full base.
+    $wst=$work->actorStatement();
+    foreach([1003,1006,1007,1008] as $id){
+        $wst->execute(['id'=>$id,'login'=>'discovered-'.$id,'bot'=>0,'seen'=>'1970-01-01T00:00:00Z','source'=>'github-users']);
+    }
+    $work->pdo->exec("INSERT INTO actor_nodes VALUES (1003,'official-new-node',0),(1007,'new-user-node',0),(1008,'node-new-1008',0)");
+    $work->setMeta('users_since','1007');
+    $work->setMeta('last_profiles','profile-stats');
+    $work->setMeta('last_collect','wrong-archive-meta');
+    $deltaApiPath=$dir.'/api-delta.sqlite';
+    $stats=MetricsDelta::seal($work,$deltaApiPath);
+    check($stats['changed_accounts']===4 && $stats['planned_changes']===1,'Only mutated records leave the API worker');
+    $wrongBase=new Database(':memory:');$wrongBase->setMeta('checkpoint_generation','other');
+    $rejected=false;
+    try{MetricsDelta::merge($wrongBase,$deltaApiPath);}catch(RuntimeException){$rejected=true;}
+    check($rejected,'Wrong checkpoint generation cannot accept API delta');
+    $apiBase->suppress([1007]);
+    $ms=MetricsDelta::merge($apiBase,$deltaApiPath);
+    check($ms['changed_accounts']===4,'Valid delta merged');
+    check($apiBase->pdo->query('SELECT login FROM actors WHERE id=1001')->fetchColumn()==='renamed-1001','Renamed identity applied');
+    check((int)$apiBase->pdo->query('SELECT commits FROM actors WHERE id=1001')->fetchColumn()===20,'New complete sample applied');
+    check((int)$apiBase->pdo->query('SELECT count(*) FROM metric_parts')->fetchColumn()===0,'Completed partial cache cleared');
+    check($apiBase->pdo->query('SELECT node_id FROM actor_nodes WHERE actor_id=1001')->fetchColumn()==='renewed','Node cache updated');
+    check((int)$apiBase->pdo->query('SELECT commits FROM actors WHERE id=1003')->fetchColumn()===987,'Discovery outside plan does not overwrite existing annual sample');
+    check($apiBase->pdo->query('SELECT login FROM actors WHERE id=1003')->fetchColumn()==='api-1003','Verified login outside plan retained');
+    check($apiBase->pdo->query('SELECT node_id FROM actor_nodes WHERE actor_id=1003')->fetchColumn()==='official-new-node','Existing account can reuse newly returned opaque ID');
+    check((int)$apiBase->pdo->query('SELECT SUM(events) FROM daily')->fetchColumn()===130 && (int)$apiBase->pdo->query('SELECT SUM(events) FROM rolling')->fetchColumn()===130,'No loss of archive or rolling aggregates');
+    check((int)$apiBase->pdo->query('SELECT count(*) FROM actors WHERE id IN (1006,1007)')->fetchColumn()===0,'Suppression at planning and merge prevents reinsertion');
+    check($apiBase->pdo->query('SELECT login FROM actors WHERE id=1008')->fetchColumn()==='discovered-1008','Previously unknown REST identity inserted without a fake sample');
+    check($apiBase->meta('users_since')==='1007' && $apiBase->meta('last_collect')==='archive-meta','API cursor retained and archive metadata untouched');
+    $rejected=false;try{MetricsDelta::merge($apiBase,$deltaApiPath);}catch(RuntimeException){$rejected=true;}
+    check($rejected,'Same API generation cannot be merged twice');
+    check((int)$apiBase->pdo->query('SELECT count(*) FROM pragma_foreign_key_check')->fetchColumn()===0,'Foreign keys intact after API merge');
     $mergeBase=new Database(':memory:');
     $mergeBase->actorStatement()->execute(['id'=>1,'login'=>'old','bot'=>0,'seen'=>'1970-01-01T00:00:00Z','source'=>'fixture']);
     $mergeBase->pdo->exec("UPDATE actors SET commits=123,metrics_at='2026-01-01' WHERE id=1");

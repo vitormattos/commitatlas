@@ -3,7 +3,7 @@ declare(strict_types=1);
 
 require dirname(__DIR__) . '/vendor/autoload.php';
 
-use CommitAtlas\{Archive,ArchiveRunner,BulkImport,Database,Delta,Exporter,GitHub,Http,Reconcile,ReviewRepair};
+use CommitAtlas\{Archive,ArchiveRunner,BulkImport,Database,Delta,Exporter,GitHub,Http,MetricsDelta,Reconcile,ReviewRepair};
 
 date_default_timezone_set('UTC');
 $root = dirname(__DIR__);
@@ -74,8 +74,19 @@ try {
         case 'refresh':
             echo json_encode($github->refresh(max(0,(int) ($argv[2] ?? 240)),max(1,(int) ($argv[3] ?? 240))),JSON_THROW_ON_ERROR)."\n";
             break;
+        case 'api-plan':
+            echo json_encode(MetricsDelta::plan($db,$argv[2]??throw new RuntimeException('API plan path required')),JSON_THROW_ON_ERROR)."\n";
+            break;
+        case 'api-seal':
+            echo json_encode(MetricsDelta::seal($db,$argv[2]??throw new RuntimeException('API delta path required')),JSON_THROW_ON_ERROR)."\n";
+            break;
+        case 'api-merge':
+            echo json_encode(MetricsDelta::merge($db,$argv[2]??throw new RuntimeException('API delta path required')),JSON_THROW_ON_ERROR)."\n";
+            break;
         case 'compact':
-            echo json_encode($db->compact(),JSON_THROW_ON_ERROR)."\n";
+            $result=$db->compact();
+            $db->setMeta('checkpoint_generation',bin2hex(random_bytes(16)));
+            echo json_encode($result,JSON_THROW_ON_ERROR)."\n";
             break;
         case 'export':
             $manifest = (new Exporter($db,getenv('ATLAS_EXPORT_PLAIN')!=='1'))->write($argv[2] ?? $root.'/state/public');

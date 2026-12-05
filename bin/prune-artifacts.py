@@ -19,14 +19,16 @@ if not any(a["workflow_run"]["id"] == run for a in states):
     raise SystemExit("Current checkpoint not found; refusing cleanup")
 if not any(a["name"] == "atlas-plan" and a["workflow_run"]["id"] == run for a in artifacts):
     raise SystemExit("Current compact plan not found; refusing cleanup")
+if not any(a["name"] == "atlas-api-plan" and a["workflow_run"]["id"] == run for a in artifacts):
+    raise SystemExit("Current API plan not found; refusing cleanup")
 keep = {a["workflow_run"]["id"] for a in states[:2]}
 merged = {a["workflow_run"]["id"] for a in states}
-temporary = {"atlas-metrics", "atlas-delta", "atlas-repair", "atlas-data", "atlas-review-repair"}
+temporary = {"atlas-metrics", "atlas-delta", "atlas-repair", "atlas-data", "atlas-review-repair", "atlas-api-delta"}
 for a in artifacts:
     source = a["workflow_run"]["id"]
     name = a["name"]
     remove = (
-        (name in {"atlas-state", "atlas-plan"} and source in merged and source not in keep)
+        (name in {"atlas-state", "atlas-plan", "atlas-api-plan"} and source in merged and source not in keep)
         or (name in temporary and source in merged)
     )
     if remove:

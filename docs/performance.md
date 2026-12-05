@@ -289,3 +289,54 @@ of the whole checkpoint to the enrichment job. Benchmark compressed
 columnar profile encoding and immutable content hashes for browser cache
 reuse; do not add a second persistent dataset. Validate these separately
 because publication is already much faster than the GraphQL lane.
+
+## Bounded API work plans and mutation deltas (2026-12-05)
+
+Before this change the API worker downloaded the full SQLite checkpoint and
+uploaded it again after enrichment; the publisher then downloaded that full
+artifact. Now the publisher generates an atlas-api-plan from the same sealed
+checkpoint as the archive plan. It selects the same recent/old/active/stale
+and retry cohorts used by the live collector, with bounded reserve candidates
+for the next two hours. It copies only their API fields, cached partial
+results, opaque IDs and rolling activity priorities, plus opt-outs and API
+cursors/cooldowns. No historical daily event rows are copied. The worker
+rechecks eligibility at execution time; its priority scores are a bounded
+snapshot and may lag if the window moves.
+
+SQLite triggers in the temporary work database journal modified actors,
+node IDs and partial samples. The sealed atlas-api-delta contains only those
+actors and the API-owned metadata. The publisher restores the full base once,
+checks the delta's immutable generation marker, applies planned updates
+in-place without cascading deletes, then merges the archive delta. REST
+enumeration runs last so it cannot accidentally resample an account already
+cached outside the bounded plan. Such identities are merged with conservative
+upserts; their existing samples and checked locations are not overwritten.
+New identities can enter the next cycle's plan. Replay, incorrect generation,
+missing planned records and unplanned annual/partial samples are rejected.
+Suppressed accounts cannot reappear. Expired partial samples are pruned
+globally at checkpoint compaction. The two latest verified checkpoint/plan
+sets are retained; merged temporary deltas are removed. First migration or a
+missing matching plan falls back to the prior complete database route.
+Artifact selection checks plan creation against checkpoint creation to avoid
+selecting obsolete plans after interrupted reruns.
+
+Local benchmark using a real 832,547-account checkpoint (compacted
+170,323,968 bytes): selected 16,936 candidates in 0.914 s, plan size
+2,277,376 bytes, a 98.66% reduction in raw input to the API worker. A purely
+synthetic local workload changed 4,000 planned profiles (2,200 annual
+samples) and enumerated 50,000 new identities. Delta size 6,139,904 bytes;
+seal 0.838 s; merge 0.656 s. The resulting 882,547-account database passed
+quick_check and foreign_key_check, and the sum of daily events was unchanged.
+Synthetic records were never sent to GitHub or published. The compressed
+artifact sizes and real workload throughput will depend on actual accounts
+and changes. Test fixtures additionally cover completion of cached fields,
+discovery of identities outside the plan, suppression, wrong generations and
+duplicate application.
+
+The prior full production cycle processed 84 archive hours in 234.79 s
+(two workers, no failures), far below its 25-minute work budget. Increase
+the candidate budget to 144 older hours + 24 mirror hours, without adding
+workers or extending the budget. Check free space before each download and
+stop safely with a 5 GiB reserve for temporary files and database merges;
+unprocessed hours remain eligible for the next run. The new capacity is not
+a measured throughput guarantee. The annual API remains the limiting lane.

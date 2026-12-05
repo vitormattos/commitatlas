@@ -10,10 +10,22 @@ final class ArchiveRunner
     {
         $deadline=time()+$seconds;
         $started=microtime(true);
-        $done=0;$failed=0;$skipped=0;
+        $done=0;$failed=0;$skipped=0;$stopReason=null;
+        $dbFile=$db->pdo->query('PRAGMA database_list')->fetch()['file']??'';
+        $workDir=$dbFile!==''?dirname($dbFile):sys_get_temp_dir();
+        $minFree=5*1024*1024*1024;
         foreach($targets as $hour){
             if(!is_string($hour)||!preg_match('/^\d{4}-\d{2}-\d{2}T\d{2}:00:00Z$/D',$hour))throw new RuntimeException('Invalid planned hour');
-            if(time()>=$deadline)break;
+            if(time()>=$deadline){$stopReason='time_budget';break;}
+            // Two workers can be downloading at once. Leave space for their
+            // temporary archives, SQLite transactions and the final merge.
+            foreach(array_unique([$workDir,sys_get_temp_dir()]) as $dir){
+                $free=disk_free_space($dir);
+                if($free===false||$free<$minFree){
+                    $stopReason='disk_reserve';
+                    break 2;
+                }
+            }
             if($archive->hasHour($hour)){++$skipped;continue;}
             $t=microtime(true);
             try{
@@ -26,7 +38,7 @@ final class ArchiveRunner
                 fwrite(STDERR,"$hour: ".$e->getMessage()."\n");
             }
         }
-        $result=['hours'=>$done,'failed'=>$failed,'skipped'=>$skipped,'elapsed_seconds'=>round(microtime(true)-$started,2)];
+        $result=['hours'=>$done,'failed'=>$failed,'skipped'=>$skipped,'elapsed_seconds'=>round(microtime(true)-$started,2),'stop_reason'=>$stopReason];
         $db->setMeta('last_collect',json_encode($result,JSON_THROW_ON_ERROR));
         return $result;
     }
@@ -71,7 +83,7 @@ final class ArchiveRunner
                 if(!is_resource($proc))throw new RuntimeException('Cannot start archive worker');
                 $jobs[]=['proc'=>$proc,'db'=>$dbPath];
             }
-            $failed=0;$done=0;$workerErrors=0;
+            $failed=0;$done=0;$workerErrors=0;$stopReasons=[];
             foreach($jobs as &$job){
                 $exit=proc_close($job['proc']);
                 $job['proc']=null;
@@ -83,9 +95,10 @@ final class ArchiveRunner
                 $merged=Delta::merge($result,$job['db']);
                 $done+=$merged['merged_hours'];
                 $failed+=(int)($summary['failed']??0);
+                if(isset($summary['stop_reason']))$stopReasons[]=$summary['stop_reason'];
             }
             unset($job);
-            $summary=['hours'=>$done,'failed'=>$failed,'worker_errors'=>$workerErrors,'workers'=>count($jobs),'elapsed_seconds'=>round(microtime(true)-$started,2)];
+            $summary=['hours'=>$done,'failed'=>$failed,'worker_errors'=>$workerErrors,'workers'=>count($jobs),'stop_reasons'=>$stopReasons,'elapsed_seconds'=>round(microtime(true)-$started,2)];
             $result->setMeta('last_collect',json_encode($summary,JSON_THROW_ON_ERROR));
             return $summary;
         }finally{

@@ -167,6 +167,23 @@ SQL);
         return $total;
     }
 
+    public function profileCandidates(int $limit,int $now):array
+    {
+        if($limit<=0)return [];
+        $pdo=$this->db->pdo;
+        $where='profile_at IS NULL AND metrics_at IS NULL AND failures=0 AND next_attempt<='.$now;
+        $recent=$pdo->query("SELECT id,login,bot,failures FROM actors WHERE $where AND seen_at>'1970-01-01T00:00:00Z' ORDER BY seen_at DESC,id LIMIT ".(int)ceil($limit/2))->fetchAll();
+        $old=$pdo->query("SELECT id,login,bot,failures FROM actors WHERE $where ORDER BY id LIMIT ".$limit)->fetchAll();
+        $rows=[];
+        for($i=0;count($rows)<$limit && ($i<count($recent)||$i<count($old));++$i){
+            foreach([$recent[$i]??null,$old[$i]??null] as $row){
+                if($row!==null)$rows[$row['id']]=$row;
+                if(count($rows)>=$limit)break;
+            }
+        }
+        return array_values($rows);
+    }
+
     /**
      * Profile/location enrichment is independent of costly contribution
      * collections. An already checked profile (including a verified null
@@ -179,17 +196,7 @@ SQL);
         $resume=(int)$this->db->meta('graphql_retry_at','0');
         if($limit<=0||$resume>time())return $stats;
         $deadline=time()+$seconds;
-        $pdo=$this->db->pdo;
-        $where='profile_at IS NULL AND metrics_at IS NULL AND failures=0 AND next_attempt<='.time();
-        $recent=$pdo->query("SELECT id,login,bot,failures FROM actors WHERE $where AND seen_at>'1970-01-01T00:00:00Z' ORDER BY seen_at DESC,id LIMIT ".(int)ceil($limit/2))->fetchAll();
-        $old=$pdo->query("SELECT id,login,bot,failures FROM actors WHERE $where ORDER BY id LIMIT ".$limit)->fetchAll();
-        $rows=[];
-        for($i=0;count($rows)<$limit && ($i<count($recent)||$i<count($old));++$i){
-            foreach([$recent[$i]??null,$old[$i]??null] as $row){
-                if($row!==null)$rows[$row['id']]=$row;
-                if(count($rows)>=$limit)break;
-            }
-        }
+        $rows=$this->profileCandidates($limit,time());
         $bad=0;$batchSize=64;
         $rows=array_values($rows);
         try{
@@ -277,24 +284,9 @@ SQL);
         $stmt->execute([$user['login'],(int)$has,Country::resolve($user['location']??null),(int)$has,$now,(int)(($user['type']??'')==='Bot'),$id]);
     }
 
-    public function refresh(int $limit, int $seconds = 240): array
+    public function annualCandidates(int $limit,int $now):array
     {
-        $deadline = time() + $seconds;
-        // Reserve capacity both for new/active accounts and for the oldest outstanding work.
-        $limit = max(0, $limit);
-        if ($limit === 0) {
-            return ['attempted'=>0,'updated'=>0,'deferred'=>0];
-        }
-        $stats = ['attempted'=>0,'updated'=>0,'deferred'=>0];
-        $resume=(int)$this->db->meta('graphql_retry_at','0');
-        if($resume>time()){
-            return $stats+['retry_at'=>gmdate('c',$resume),'reason'=>'rate-limit cooldown'];
-        }
-        $this->db->syncRolling();
-        $pdo = $this->db->pdo;
-        $cutoff = gmdate('Y-m-d\TH:i:s\Z', time()-7*86400);
-        $pdo->prepare('DELETE FROM metric_parts WHERE window_end<?')->execute([$cutoff]);
-        $now=time();
+        $pdo=$this->db->pdo;
         $end7=$pdo->quote(gmdate('Y-m-d\\TH:i:s\\Z',$now-7*86400));
         $end30=$pdo->quote(gmdate('Y-m-d\\TH:i:s\\Z',$now-30*86400));
         $end90=$pdo->quote(gmdate('Y-m-d\\TH:i:s\\Z',$now-90*86400));
@@ -318,6 +310,27 @@ SQL);
             $extra=$pdo->query($select.' AND metrics_at IS NOT NULL ORDER BY metrics_at,id LIMIT '.$normalLimit)->fetchAll();
             $stale=array_slice($extra,0,$normalLimit);
         }
+        return [$recent,$active,$stale,$old,$retryRows,$normalLimit,$retryLimit];
+    }
+
+    public function refresh(int $limit, int $seconds = 240): array
+    {
+        $deadline = time() + $seconds;
+        // Reserve capacity both for new/active accounts and for the oldest outstanding work.
+        $limit = max(0, $limit);
+        if ($limit === 0) {
+            return ['attempted'=>0,'updated'=>0,'deferred'=>0];
+        }
+        $stats = ['attempted'=>0,'updated'=>0,'deferred'=>0];
+        $resume=(int)$this->db->meta('graphql_retry_at','0');
+        if($resume>time()){
+            return $stats+['retry_at'=>gmdate('c',$resume),'reason'=>'rate-limit cooldown'];
+        }
+        $this->db->syncRolling();
+        $pdo = $this->db->pdo;
+        $cutoff = gmdate('Y-m-d\TH:i:s\Z', time()-7*86400);
+        $pdo->prepare('DELETE FROM metric_parts WHERE window_end<?')->execute([$cutoff]);
+        [$recent,$active,$stale,$old,$retryRows,$normalLimit,$retryLimit]=$this->annualCandidates($limit,time());
         // Round-robin, not concatenation: even a short cycle services every nonempty tier.
         $rows=[];
         $queues=[$recent,$active,$stale,$old];
