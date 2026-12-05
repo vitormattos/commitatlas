@@ -39,6 +39,7 @@ final class Http implements GitHubApi
         if ($github && $this->token !== '') {
             $headers[] = 'Authorization: Bearer ' . $this->token;
             $headers[] = 'X-GitHub-Api-Version: 2022-11-28';
+            $headers[] = 'X-Github-Next-Global-ID: 1';
         }
         $out = $file === null ? null : fopen($file, 'wb');
         if ($file !== null && $out === false) {

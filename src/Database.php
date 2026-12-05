@@ -68,6 +68,12 @@ CREATE TABLE IF NOT EXISTS archive_reconciliations (
 CREATE TABLE IF NOT EXISTS archive_failures (
     hour TEXT PRIMARY KEY, failures INTEGER NOT NULL, next_attempt INTEGER NOT NULL
 );
+-- Opaque GitHub-provided IDs, acquired only during existing queries.
+CREATE TABLE IF NOT EXISTS actor_nodes (
+    actor_id INTEGER PRIMARY KEY REFERENCES actors(id) ON DELETE CASCADE,
+    node_id TEXT,
+    resolve_required INTEGER NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS metric_parts (
     actor_id INTEGER PRIMARY KEY REFERENCES actors(id) ON DELETE CASCADE,
     window_start TEXT NOT NULL, window_end TEXT NOT NULL,

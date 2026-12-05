@@ -159,7 +159,7 @@ jobs:
   refresh:
     needs: prepare
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 55
     permissions:
       contents: read
       actions: read
@@ -179,9 +179,11 @@ jobs:
         run: |
           if [ "$FULL" = true ]; then
             php bin/atlas.php discover 500 180 || echo "::warning::REST discovery incomplete"
-            php bin/atlas.php refresh 4000 1800 || echo "::warning::GraphQL refresh incomplete"
+            php bin/atlas.php profiles 4000 120 || echo "::warning::Identity enrichment incomplete"
+            php bin/atlas.php refresh 6000 2400 || echo "::warning::GraphQL refresh incomplete"
           else
             php bin/atlas.php discover 10 45 || echo "::warning::REST discovery incomplete"
+            php bin/atlas.php profiles 512 20 || echo "::warning::Identity enrichment incomplete"
             php bin/atlas.php refresh 600 180 || echo "::warning::GraphQL refresh incomplete"
           fi
           test -s state/atlas.sqlite
@@ -273,7 +275,7 @@ jobs:
       - name: Export all positions with gzip shards
         run: |
           php -d memory_limit=512M bin/atlas.php export state/public > state/manifest-summary.json
-          jq '{accounts,metrics_known,metrics_fresh,profiles_checked,archive,archive_failures,rest_cursor,last_discover,last_collect,last_refresh,export}' state/manifest-summary.json
+          jq '{accounts,metrics_known,metrics_fresh,profiles_checked,archive,archive_failures,rest_cursor,last_discover,last_profiles,last_collect,last_refresh,export}' state/manifest-summary.json
           jq -e '.accounts > 0' state/manifest-summary.json
       - name: Build static site
         id: build

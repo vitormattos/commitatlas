@@ -68,6 +68,9 @@ try {
         case 'discover':
             echo 'Discovered: '.$github->discover(max(0,(int) ($argv[2] ?? 5)),max(1,(int)($argv[3]??120)))."\n";
             break;
+        case 'profiles':
+            echo json_encode($github->profiles(max(0,(int)($argv[2]??2000)),max(1,(int)($argv[3]??90))),JSON_THROW_ON_ERROR)."\n";
+            break;
         case 'refresh':
             echo json_encode($github->refresh(max(0,(int) ($argv[2] ?? 240)),max(1,(int) ($argv[3] ?? 240))),JSON_THROW_ON_ERROR)."\n";
             break;

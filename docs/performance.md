@@ -191,3 +191,101 @@ event, push, PR and issue counts are unchanged. The checkpoint marks each
 corrected hour, so ordinary collection will never repeat that repair. Legacy
 source reconciliation also corrects review classification. The manifest
 reports remaining affected hours; treat reviews as partial until repaired.
+
+## Identity lookup and dense ranking reuse (2026-12-05)
+
+### Measured API comparison
+
+A bounded read-only sample of eight public accounts queried the same annual
+window and fields using user(login), node aliases and a grouped nodes(ids)
+request. All returned identical contribution values; elapsed times were
+3.155 s, 3.767 s and 2.883 s, respectively, including CLI/network overhead.
+All three reported GraphQL cost 1. A separate identity-only query returned
+64 of 64 profiles in 1.559 s (40 nonempty location strings, not necessarily
+40 resolved countries), with cost 1. These samples are not a throughput
+guarantee for the entire GitHub population.
+
+The new profiles lane checks up to 4,000 candidate identities within 120 s
+per full cycle (512 candidates/20 s for push smoke cycles). It alternates
+recent activity and oldest unverified accounts. It does not invent annual
+counts. Group known opaque node IDs by identical requested field selection;
+associate results by verified numeric account ID, not response order.
+Cache a root NOT_FOUND as requiring a REST ID resolution. A confirmed
+immutable-ID HTTP 404/410 is deferred for 30 days, retaining its account and
+last sample. A location field omitted or failed does not erase a cached
+country. Locations already verified (including null) are reused for 90 days
+during annual sampling. Request budgets remain serial; do not parallelize
+GraphQL or rotate tokens.
+
+The annual refresh budget for a full hourly cycle is now 6,000 candidates
+and 2,400 seconds, up from 4,000/1,800; actual completion depends on
+GitHub limits and latency. The refresh job timeout is 55 minutes. The
+separate archive job stays at its existing limits. A complete run may
+exceed the hourly cadence as the dataset grows; production concurrency
+continues to protect the single checkpoint.
+
+### External sources and alternative algorithms
+
+- GitHub official [global node IDs](https://docs.github.com/en/graphql/guides/using-global-node-ids)
+  and [migration guidance](https://docs.github.com/en/graphql/guides/migrating-graphql-global-node-ids):
+  use IDs returned by GitHub as opaque strings, request the new representation,
+  never synthesize IDs or decode them. The [GraphQL rate limits](https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api)
+  include compute limits in addition to points. Keep serial requests.
+- [ClickHouse Playground](https://clickhouse.com/docs/getting-started/playground)
+  exposes a public github_events table. A bounded DESCRIBE on 2026-12-05
+  confirmed actor_login but no immutable actor_id or event_id in that schema;
+  a short max(created_at) query returned HTTP 500. The public service has
+  usage quotas and is a demo, not a production dependency. It cannot
+  safely replace ID-based archive aggregation or GitHub annual counts.
+- [OpenDigger metrics](https://open-digger.cn/en/docs/user_docs/metrics/metrics_usage_guide)
+  offers preaggregated monthly, quarterly and yearly metrics. Their semantics
+  differ from contributionCollection and the exact rolling 365-day window.
+  A probe of the older documented user activity URL returned HTTP 404.
+  The already used hourly archive remains useful, without adding a new
+  dependency or substituting external estimates for official counts.
+- [GH Archive in BigQuery](https://www.gharchive.org/#bigquery) remains an
+  optional research/bootstrap source. It needs a project and quota/billing
+  controls. No project or billable query is created. The public archive
+  still has capture gaps; it cannot reconstruct all contribution calendar data.
+- [sql.js-httpvfs](https://github.com/phiresky/sql.js-httpvfs) demonstrates
+  read-only SQLite queries on static hosting via HTTP Range. It introduces
+  browser WASM, range/header compatibility issues (see [pages-gem #952](https://github.com/github/pages-gem/issues/952)),
+  and multiple indexes. Prefer small compressed, directly seekable static
+  chunks for this workload rather than publishing the private checkpoint.
+- [SQLite partial indexes](https://sqlite.org/partialindex.html) and
+  [query planning](https://sqlite.org/queryplanner.html) favor small targeted
+  queue indexes and incremental counts over repeatedly scanning all history.
+- [GitHub-hosted runner specifications](https://docs.github.com/en/actions/reference/runners/github-hosted-runners):
+  public Linux standard runners offer 4 vCPUs, 16 GB RAM and 14 GB storage.
+  Further archive worker parallelism should be benchmarked against network,
+  temporary disk and merge overhead; it does not accelerate serial GraphQL.
+- [GitHub Pages limits](https://docs.github.com/en/pages/getting-started-with-github-pages/github-pages-limits)
+  remain 1 GB for the published site and a soft bandwidth limit. No encoding
+  can make unlimited accounts fit a finite storage budget. Do not provision
+  additional services or silently truncate positions.
+
+### Schema 5
+
+Reuse world chunks for dense unknown-location regional streams only when
+at least 1,000 qualifying rows and at least half the qualifying global
+stream belong to that region. Sparse prefix counts permit binary search
+to the target chunk; the browser filters the existing global chunk, and
+validates the expected count. Sparse countries keep their materialized
+streams to avoid many network calls. Zero observed events now share the
+existing zero rows with pushes, PRs, issues and reviews. No user is removed.
+
+On the same 832,547-account production checkpoint, compared schema 4
+(52,604,980 bytes, 8,846 files, 18.52 s) and schema 5 (35,407,140 bytes,
+6,661 files, 17.62 s). Every canonical row hash matched across 512
+rankings and 8,335,952 rows. The JavaScript decoder matched 566 pages
+including zero/positive boundaries and dense shared global-region chunks.
+The newer 1,317,795-account checkpoint had 1,317,340 unknown-location
+accounts; the density rule avoids duplicate streams without assuming
+this distribution stays constant.
+
+Future highest-leverage work: a compact API work plan plus a transactional
+metrics delta, analogous to the archive plan, to avoid round-trip transfer
+of the whole checkpoint to the enrichment job. Benchmark compressed
+columnar profile encoding and immutable content hashes for browser cache
+reuse; do not add a second persistent dataset. Validate these separately
+because publication is already much faster than the GraphQL lane.

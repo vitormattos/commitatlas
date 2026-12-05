@@ -14,6 +14,8 @@ final class GitHub
     private int $splitQueries = 0;
     private int $consecutiveFailures = 0;
     private int $cachedFields = 0;
+    private int $nodeLookups = 0;
+    private int $identityCooldowns = 0;
     private array $errors = [];
     private const PARTS=['totalCommitContributions'=>'commits','restrictedContributionsCount'=>'restricted','contributionCalendar'=>'calendar'];
     private const FIELDS=['totalCommitContributions','restrictedContributionsCount','contributionCalendar{totalContributions}'];
@@ -34,6 +36,27 @@ final class GitHub
         } finally {
             $this->querySeconds+=microtime(true)-$start;
         }
+    }
+
+    private function nodeInfo(int $id): array
+    {
+        $stmt=$this->db->pdo->prepare('SELECT node_id,resolve_required FROM actor_nodes WHERE actor_id=?');
+        $stmt->execute([$id]);
+        return $stmt->fetch()?:['node_id'=>null,'resolve_required'=>0];
+    }
+
+    private function rememberNode(int $id,mixed $nodeId): void
+    {
+        if(!is_string($nodeId)||$nodeId===''||strlen($nodeId)>512)return;
+        // Do not derive or decode IDs: GitHub may change the representation.
+        $s=$this->db->pdo->prepare('INSERT INTO actor_nodes(actor_id,node_id,resolve_required) SELECT id,?,0 FROM actors WHERE id=? ON CONFLICT(actor_id) DO UPDATE SET node_id=excluded.node_id,resolve_required=0 WHERE actor_nodes.node_id IS NOT excluded.node_id OR actor_nodes.resolve_required<>0');
+        $s->execute([$nodeId,$id]);
+    }
+
+    private function resolveRequired(int $id):void
+    {
+        $s=$this->db->pdo->prepare('INSERT INTO actor_nodes(actor_id,node_id,resolve_required) VALUES (?,NULL,1) ON CONFLICT(actor_id) DO UPDATE SET resolve_required=1');
+        $s->execute([$id]);
     }
 
     private function parts(int $id,string $start,string $end): array
@@ -113,6 +136,7 @@ SQL);
                         if(!is_string($login)||!preg_match('/^[A-Za-z0-9_-]+(?:\[bot\])?$/D',$login))continue;
                         $stmt->execute(['id'=>$id,'login'=>$login,'bot'=>(int)(($user['type']??'')==='Bot'||str_ends_with($login,'[bot]')),
                             'seen'=>'1970-01-01T00:00:00Z','source'=>'github-users']);
+                        $this->rememberNode($id,$user['node_id']??null);
                         ++$processed;
                     }
                     if($cursor<=$previous){
@@ -143,6 +167,116 @@ SQL);
         return $total;
     }
 
+    /**
+     * Profile/location enrichment is independent of costly contribution
+     * collections. An already checked profile (including a verified null
+     * location) is not queried in this initial discovery lane again.
+     */
+    public function profiles(int $limit,int $seconds=90):array
+    {
+        $started=microtime(true);
+        $stats=['attempted'=>0,'updated'=>0,'requests'=>0,'node_lookups'=>0,'deferred'=>0];
+        $resume=(int)$this->db->meta('graphql_retry_at','0');
+        if($limit<=0||$resume>time())return $stats;
+        $deadline=time()+$seconds;
+        $pdo=$this->db->pdo;
+        $where='profile_at IS NULL AND metrics_at IS NULL AND failures=0 AND next_attempt<='.time();
+        $recent=$pdo->query("SELECT id,login,bot,failures FROM actors WHERE $where AND seen_at>'1970-01-01T00:00:00Z' ORDER BY seen_at DESC,id LIMIT ".(int)ceil($limit/2))->fetchAll();
+        $old=$pdo->query("SELECT id,login,bot,failures FROM actors WHERE $where ORDER BY id LIMIT ".$limit)->fetchAll();
+        $rows=[];
+        for($i=0;count($rows)<$limit && ($i<count($recent)||$i<count($old));++$i){
+            foreach([$recent[$i]??null,$old[$i]??null] as $row){
+                if($row!==null)$rows[$row['id']]=$row;
+                if(count($rows)>=$limit)break;
+            }
+        }
+        $bad=0;$batchSize=64;
+        $rows=array_values($rows);
+        try{
+            for($offset=0;$offset<count($rows)&&time()<$deadline;){
+                $batch=array_slice($rows,$offset,$batchSize);
+                $offset+=count($batch);
+                $fields=[];$known=[];
+                foreach($batch as $row){
+                    $id=(int)$row['id'];
+                    $node=$this->nodeInfo($id);
+                    if($node['node_id']!==null&&!$node['resolve_required']){
+                        $known[]=['actor'=>$id,'node'=>$node['node_id']];
+                        ++$stats['node_lookups'];
+                    }else{
+                        $fields[]='u'.$id.':user(login:'.json_encode($row['login'],JSON_THROW_ON_ERROR).'){databaseId id login location}';
+                    }
+                }
+                if($known)$fields[]='known:nodes(ids:'.json_encode(array_column($known,'node'),JSON_THROW_ON_ERROR).'){__typename ... on User{databaseId id login location}}';
+                ++$stats['requests'];
+                $stats['attempted']+=count($batch);
+                try{$result=$this->query($fields);}
+                catch(RateLimit $e){throw $e;}
+                catch(RuntimeException $e){
+                    if(preg_match('/HTTP (401|403|429)/',$e->getMessage()))throw $e;
+                    $batchSize=max(8,intdiv($batchSize,2));
+                    if(++$bad>=3)break;
+                    continue;
+                }
+                $bad=0;
+                $data=$result['data']??[];
+                $expected=array_fill_keys(array_column($known,'actor'),true);
+                foreach(($data['known']??[]) as $u){
+                    if(is_array($u)&&isset($expected[(int)($u['databaseId']??0)]))$data['u'.(int)$u['databaseId']]=$u;
+                }
+                $missing=[];$locationFailed=[];$global=null;
+                foreach(($result['errors']??[]) as $e){
+                    $path=$e['path']??[];
+                    $alias=$path[0]??null;$id=null;$root=false;
+                    if(is_string($alias)&&preg_match('/^u([0-9]+)$/D',$alias,$m)){
+                        $id=(int)$m[1];$root=count($path)===1;
+                    }elseif($alias==='known'&&isset($path[1])&&is_int($path[1])&&isset($known[$path[1]])){
+                        $id=$known[$path[1]]['actor'];$root=count($path)===2;
+                    }
+                    if($id!==null&&$root&&($e['type']??'')==='NOT_FOUND')$missing[$id]=true;
+                    if($id!==null&&end($path)==='location')$locationFailed[$id]=true;
+                    if(!$path&&($e['type']??'')==='RATE_LIMITED')$global=new RateLimit(time()+60);
+                    if(!$path&&($e['type']??'')==='FORBIDDEN')$global=new RuntimeException('GraphQL global permission error');
+                }
+                foreach($batch as $row){
+                    $id=(int)$row['id'];
+                    $u=$data['u'.$id]??null;
+                    if(is_array($u)&&(int)($u['databaseId']??0)===$id&&isset($u['login'])){
+                        if(isset($locationFailed[$id]))unset($u['location']);
+                        $this->persistProfile($id,$u);
+                        if(array_key_exists('location',$u))++$stats['updated'];
+                    }elseif(isset($missing[$id])&&!isset($result['_retry_at'])&&$global===null){
+                        $this->resolveRequired($id);
+                        $this->defer($row);
+                        ++$stats['deferred'];
+                    }
+                }
+                if(isset($result['_retry_at']))throw new RateLimit((int)$result['_retry_at']);
+                if($global!==null)throw $global;
+                if(isset($data['rateLimit']['remaining'])&&$data['rateLimit']['remaining']<5){
+                    throw new RateLimit(max(time()+60,(int)strtotime($data['rateLimit']['resetAt']??'')+1));
+                }
+            }
+        }catch(RateLimit $e){
+            $this->db->setMeta('graphql_retry_at',(string)$e->retryAt);
+            $stats['retry_at']=gmdate('c',$e->retryAt);
+        }finally{
+            $stats['elapsed_seconds']=round(microtime(true)-$started,2);
+            if($this->http instanceof Http)$stats['http']=$this->http->telemetry();
+            $this->db->setMeta('last_profiles',json_encode($stats,JSON_THROW_ON_ERROR));
+        }
+        return $stats;
+    }
+
+    private function persistProfile(int $id,array $user):void
+    {
+        $has=array_key_exists('location',$user);
+        $now=gmdate('Y-m-d\\TH:i:s\\Z');
+        $this->rememberNode($id,$user['node_id']??(isset($user['databaseId'])?($user['id']??null):null));
+        $stmt=$this->db->pdo->prepare('UPDATE actors SET login=?,country=CASE WHEN CAST(? AS INTEGER) THEN ? ELSE country END,profile_at=CASE WHEN CAST(? AS INTEGER) THEN ? ELSE profile_at END,bot=MAX(bot,CAST(? AS INTEGER)) WHERE id=?');
+        $stmt->execute([$user['login'],(int)$has,Country::resolve($user['location']??null),(int)$has,$now,(int)(($user['type']??'')==='Bot'),$id]);
+    }
+
     public function refresh(int $limit, int $seconds = 240): array
     {
         $deadline = time() + $seconds;
@@ -171,12 +305,12 @@ SQL);
         $due="(metrics_at IS NULL OR ($sample<$end7 AND (seen_at>$sample OR (COALESCE(all_contributions,0)>0 AND $sample<$end30) OR $sample<$end90)))";
         $condition='next_attempt <= '.$now.' AND '.$due;
         $retryLimit=max(1,(int)ceil($limit*0.20));
-        $retryRows=$pdo->query('SELECT id,login,bot,failures FROM actors WHERE '.$condition.' AND failures>0 ORDER BY next_attempt,id LIMIT '.$limit)->fetchAll();
+        $retryRows=$pdo->query('SELECT id,login,bot,failures,profile_at FROM actors WHERE '.$condition.' AND failures>0 ORDER BY next_attempt,id LIMIT '.$limit)->fetchAll();
         $normalLimit=$retryRows ? max(0,$limit-$retryLimit) : $limit;
         $condition.=' AND failures=0';
-        $select='SELECT id,login,bot,failures FROM actors WHERE '.$condition;
+        $select='SELECT id,login,bot,failures,profile_at FROM actors WHERE '.$condition;
         $recent=$pdo->query($select.' AND metrics_at IS NULL AND seen_at > '.$pdo->quote(gmdate('Y-m-d',$now-7*86400))." AND seen_at>'1970-01-01T00:00:00Z' ORDER BY seen_at DESC,id LIMIT ".(int)ceil($normalLimit*0.25))->fetchAll();
-        $active=$pdo->query('SELECT a.id,a.login,a.bot,a.failures FROM rolling r JOIN actors a ON a.id=r.actor_id WHERE a.next_attempt <= '.$now.' AND a.failures=0 AND a.metrics_at IS NULL ORDER BY r.score DESC,r.actor_id LIMIT '.(int)ceil($normalLimit*0.30))->fetchAll();
+        $active=$pdo->query('SELECT a.id,a.login,a.bot,a.failures,a.profile_at FROM rolling r JOIN actors a ON a.id=r.actor_id WHERE a.next_attempt <= '.$now.' AND a.failures=0 AND a.metrics_at IS NULL ORDER BY r.score DESC,r.actor_id LIMIT '.(int)ceil($normalLimit*0.30))->fetchAll();
         $stale=$pdo->query($select.' AND metrics_at IS NOT NULL ORDER BY metrics_at,id LIMIT '.(int)ceil($normalLimit*0.10))->fetchAll();
         // Avoid sorting the entire unmeasured population by COALESCE(metrics_at).
         $old=$pdo->query($select.' AND metrics_at IS NULL ORDER BY id LIMIT '.$normalLimit)->fetchAll();
@@ -207,7 +341,7 @@ SQL);
         $start = $end->modify('-365 days')->format('Y-m-d\TH:i:s\Z');
         $end = $end->modify('-1 second')->format('Y-m-d\TH:i:s\Z');
         $this->batchSize=max(2,min($this->batchMaximum,(int)$this->db->meta('graphql_batch_v3','8')));
-        $this->queries=0;$this->querySeconds=0;$this->splitQueries=0;$this->consecutiveFailures=0;$this->cachedFields=0;$this->errors=[];
+        $this->queries=0;$this->querySeconds=0;$this->splitQueries=0;$this->consecutiveFailures=0;$this->cachedFields=0;$this->nodeLookups=0;$this->identityCooldowns=0;$this->errors=[];
         $started=microtime(true);
         $activeIds=array_fill_keys(array_column($active,'id'),true);
         $heavy=[];$normal=[];
@@ -263,7 +397,7 @@ SQL);
             $stats['retry_at']=gmdate('c',$e->retryAt);
         }finally{
             $this->db->setMeta('graphql_batch_v3',(string)$this->batchSize);
-            $stats+=['elapsed_seconds'=>round(microtime(true)-$started,2),'graphql_requests'=>$this->queries,'graphql_seconds'=>round($this->querySeconds,2),'split_queries'=>$this->splitQueries,'next_batch'=>$this->batchSize,'cached_fields_reused'=>$this->cachedFields,'errors'=>$this->errors];
+            $stats+=['elapsed_seconds'=>round(microtime(true)-$started,2),'graphql_requests'=>$this->queries,'graphql_seconds'=>round($this->querySeconds,2),'split_queries'=>$this->splitQueries,'next_batch'=>$this->batchSize,'cached_fields_reused'=>$this->cachedFields,'node_lookups'=>$this->nodeLookups,'identity_cooldowns'=>$this->identityCooldowns,'errors'=>$this->errors];
             if($this->http instanceof Http)$stats['http']=$this->http->telemetry();
             $this->db->setMeta('last_refresh',json_encode($stats,JSON_THROW_ON_ERROR));
         }
@@ -275,14 +409,41 @@ SQL);
         if (!$rows || time() >= $deadline) {
             return;
         }
-        $fields = [];
-        foreach ($rows as $row) {
-            $id = (int) $row['id'];
-            $login = json_encode($row['login'], JSON_THROW_ON_ERROR);
+        // A NOT_FOUND from the previous attempt is a reason to resolve by
+        // immutable REST ID, not repeat the same obsolete login query.
+        if($retryMode && count($rows)===1 && $this->nodeInfo((int)$rows[0]['id'])['resolve_required']){
+            if($this->single($rows[0],$start,$end,$deadline)){
+                ++$stats['updated'];
+            }else{
+                $this->defer($rows[0]);
+                ++$stats['deferred'];
+            }
+            ++$stats['attempted'];
+            return;
+        }
+        $fields=[];$groups=[];
+        foreach($rows as $row){
+            $id=(int)$row['id'];
             $parts=$this->parts($id,$start,$end);
             $this->cachedFields+=count($parts);
             $missing=$this->missingFields($parts);
-            $fields[]='u'.$id.':user(login:'.$login.'){databaseId login location'.($missing?' contributionsCollection(from:"'.$start.'",to:"'.$end.'"){'.implode(' ',$missing).'}':'').'}';
+            $profileFresh=isset($row['profile_at'])&&$row['profile_at']>=gmdate('Y-m-d\\TH:i:s\\Z',time()-90*86400);
+            $selection='databaseId id login'.($profileFresh?'':' location').($missing?' contributionsCollection(from:"'.$start.'",to:"'.$end.'"){'.implode(' ',$missing).'}':'');
+            $node=$this->nodeInfo($id);
+            if($node['node_id']!==null && !$node['resolve_required']){
+                // Group only identical field selections so a retry never
+                // discards the benefit of the partial-field cache.
+                $groups[$selection][]=['actor'=>$id,'node'=>$node['node_id']];
+                ++$this->nodeLookups;
+            }else{
+                $fields[]='u'.$id.':user(login:'.json_encode($row['login'],JSON_THROW_ON_ERROR).'){'.$selection.'}';
+            }
+        }
+        $nodeGroups=[];
+        foreach($groups as $selection=>$members){
+            $alias='g'.count($nodeGroups);
+            $fields[]=$alias.':nodes(ids:'.json_encode(array_column($members,'node'),JSON_THROW_ON_ERROR).'){... on User{'.$selection.'}}';
+            $nodeGroups[$alias]=$members;
         }
         try {
             $result = $this->query($fields);
@@ -308,21 +469,46 @@ SQL);
             }
             return;
         }
-        $global=null;
+        $global=null;$missingIdentities=[];$locationFailed=[];
         foreach ($result['errors'] ?? [] as $error) {
             $type=(string)($error['type']??'UNKNOWN');
             $this->recordError($type);
+            $path=$error['path']??[];
+            if($path&&end($path)==='location'){
+                $alias=$path[0]??null;
+                if(is_string($alias)&&preg_match('/^u([0-9]+)$/D',$alias,$m))$locationFailed[(int)$m[1]]=true;
+                elseif(is_string($alias)&&isset($nodeGroups[$alias])&&isset($path[1])&&is_int($path[1])&&isset($nodeGroups[$alias][$path[1]]))$locationFailed[$nodeGroups[$alias][$path[1]]['actor']]=true;
+            }
+            if($type==='NOT_FOUND'){
+                $path=$error['path']??[];
+                $alias=$path[0]??null;
+                if(is_string($alias)&&preg_match('/^u([0-9]+)$/D',$alias,$m)&&count($path)===1){
+                    $missingIdentities[(int)$m[1]]=true;
+                }elseif(is_string($alias)&&isset($nodeGroups[$alias])&&isset($path[1])&&is_int($path[1])&&count($path)===2&&isset($nodeGroups[$alias][$path[1]])){
+                    $missingIdentities[$nodeGroups[$alias][$path[1]]['actor']]=true;
+                }
+            }
             if(in_array($type,['RATE_LIMITED','FORBIDDEN'],true)&&empty($error['path'])){
                 $global=$type==='RATE_LIMITED'
                     ?new RateLimit(max(time()+60,(int)($result['_retry_at']??0)))
                     :new RuntimeException('GraphQL global permission error');
             }
         }
-        $data = $result['data'] ?? [];
-        $failed = [];
+        $data=$result['data']??[];
+        // Reassociate by immutable numeric ID, never by array position alone.
+        foreach($nodeGroups as $alias=>$members){
+            $expected=array_fill_keys(array_column($members,'actor'),true);
+            foreach(($data[$alias]??[]) as $u){
+                if(is_array($u)&&isset($expected[(int)($u['databaseId']??0)])){
+                    $data['u'.(int)$u['databaseId']]=$u;
+                }
+            }
+        }
+        $failed=[];
         foreach ($rows as $row) {
             $u = $data['u'.$row['id']] ?? null;
             if(is_array($u) && (int)($u['databaseId']??0)===(int)$row['id'] && isset($u['login'])){
+                if(isset($locationFailed[(int)$row['id']]))unset($u['location']);
                 $incoming=is_array($u['contributionsCollection']??null)?$u['contributionsCollection']:[];
                 $c=$this->validCounts($incoming)?$incoming:$this->retainParts((int)$row['id'],$start,$end,$incoming);
                 if(count($c)===3 && !$this->validCounts($c)){
@@ -337,10 +523,11 @@ SQL);
                     continue;
                 }
                 // A resolved identity is useful even if a contribution field timed out.
-                $pdo=$this->db->pdo;
-                $stmt=$pdo->prepare('UPDATE actors SET login=?,country=?,profile_at=? WHERE id=?');
-                $stmt->execute([$u['login'],Country::resolve($u['location']??null),gmdate('Y-m-d\TH:i:s\Z'),$row['id']]);
+                $this->persistProfile((int)$row['id'],$u);
                 $row['resolved']=$u;
+            }
+            if(isset($missingIdentities[(int)$row['id']]) && !isset($row['resolved'])){
+                $this->resolveRequired((int)$row['id']);
             }
             $failed[]=$row;
         }
@@ -378,21 +565,38 @@ SQL);
             $u=$row['resolved']??null;
             if($u===null){
                 if((int)$this->db->meta('rest_retry_at','0')>time())return false;
-                $u=$this->http->github('user/'.(int)$row['id']);
+                try{
+                    $u=$this->http->github('user/'.(int)$row['id']);
+                }catch(RuntimeException $e){
+                    if(preg_match('/^GitHub HTTP (404|410)$/D',$e->getMessage())){
+                        // A verified immutable-ID lookup failed. Preserve the
+                        // account and last sample, but do not hammer it hourly.
+                        $stmt=$this->db->pdo->prepare('UPDATE actors SET next_attempt=MAX(next_attempt,CAST(? AS INTEGER)) WHERE id=?');
+                        $stmt->execute([time()+30*86400,$row['id']]);
+                        ++$this->identityCooldowns;
+                        $this->resolveRequired((int)$row['id']);
+                        return false;
+                    }
+                    throw $e;
+                }
             }
-            if ((int) ($u['id'] ?? $u['databaseId'] ?? 0) !== (int) $row['id'] || !isset($u['login'])) {
+            if ((int) ($u['databaseId'] ?? $u['id'] ?? 0) !== (int) $row['id'] || !isset($u['login'])) {
                 return false;
             }
-            $stmt = $this->db->pdo->prepare('UPDATE actors SET login=?,country=?,profile_at=?,bot=MAX(bot,?) WHERE id=?');
-            $stmt->execute([$u['login'],Country::resolve($u['location'] ?? null),gmdate('Y-m-d\TH:i:s\Z'),
-                (int) (($u['type'] ?? '') === 'Bot'),$row['id']]);
+            $this->persistProfile((int)$row['id'],$u);
+            // If a provider omitted its opaque ID, the verified REST login
+            // still clears the obsolete-identity marker.
+            $this->db->pdo->prepare('UPDATE actor_nodes SET resolve_required=0 WHERE actor_id=?')->execute([$row['id']]);
             $login = json_encode($u['login'], JSON_THROW_ON_ERROR);
-            $prefix = 'query{user(login:'.$login.'){databaseId contributionsCollection(from:"'.$start.'",to:"'.$end.'"){';
+            $node=$this->nodeInfo((int)$row['id'])['node_id'];
+            $prefix=$node!==null?'query{user:node(id:'.json_encode($node,JSON_THROW_ON_ERROR).'){... on User{databaseId contributionsCollection(from:"'.$start.'",to:"'.$end.'"){'
+                :'query{user(login:'.$login.'){databaseId contributionsCollection(from:"'.$start.'",to:"'.$end.'"){';
+            $suffix=$node!==null?'}}}}':'}}}';
             $counts=$this->parts((int)$row['id'],$start,$end);
             $this->cachedFields+=count($counts);
             foreach ($this->missingFields($counts) as $field) {
                 if(time()>=$deadline)return false;
-                $r=$this->queryRaw($prefix.$field.'}}}');
+                $r=$this->queryRaw($prefix.$field.$suffix);
                 $result=$r['data']['user']??null;
                 $identityOk=is_array($result)&&(int)($result['databaseId']??0)===(int)$row['id'];
                 if($identityOk && is_array($result['contributionsCollection']??null)){
@@ -430,7 +634,7 @@ SQL);
     private function defer(array $row): void
     {
         $failures = min(20,(int) $row['failures']+1);
-        $stmt = $this->db->pdo->prepare('UPDATE actors SET failures=?,next_attempt=?,status=? WHERE id=?');
+        $stmt = $this->db->pdo->prepare('UPDATE actors SET failures=?,next_attempt=MAX(next_attempt,CAST(? AS INTEGER)),status=? WHERE id=?');
         $stmt->execute([$failures,time()+min(604800,300*(2**min(11,$failures))), 'retry', $row['id']]);
     }
 
@@ -443,8 +647,9 @@ SQL);
         $pdo = $this->db->pdo;
         $pdo->beginTransaction();
         try {
-            $s = $pdo->prepare('UPDATE actors SET login=?,country=?,profile_at=?,metrics_at=?,next_attempt=0,failures=0,commits=?,contributions=?,all_contributions=?,status=?,window_start=?,window_end=? WHERE id=?');
-            $s->execute([$user['login'],Country::resolve($user['location'] ?? null),$now,$now,$commits,$public,$all,'ok',$start,$end,$row['id']]);
+            $this->persistProfile((int)$row['id'],$user);
+            $s=$pdo->prepare('UPDATE actors SET metrics_at=?,next_attempt=0,failures=0,commits=?,contributions=?,all_contributions=?,status=?,window_start=?,window_end=? WHERE id=?');
+            $s->execute([$now,$commits,$public,$all,'ok',$start,$end,$row['id']]);
             $pdo->prepare('DELETE FROM metric_parts WHERE actor_id=?')->execute([$row['id']]);
             $pdo->commit();
         } catch (\Throwable $e) {

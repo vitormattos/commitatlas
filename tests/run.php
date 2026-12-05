@@ -94,15 +94,15 @@ try {
     $m=(new Exporter($db))->write($dir.'/public');
     check($m['accounts']===260,'No fixed top N');
     check($m['regions']['world']['metrics']['events']['pages']===2,'Pagination beyond 200');
-    check($m['regions']['world']['metrics']['events']['chunks']===1,'Multiple visible pages share one compressed chunk');
-    check(count(json_decode(gzdecode(file_get_contents($dir.'/public/rank/world/events/1.json.gz')),true))===260,'Every ranking row retained');
+    check($m['regions']['world']['metrics']['events']['chunks']===1 && $m['regions']['world']['metrics']['events']['zero_count']===258,'Observed events use shared zero tail');
+    check(count(json_decode(gzdecode(file_get_contents($dir.'/public/rank/world/events/1.json.gz')),true))===2,'Positive event rows stored once');
     check($m['metrics_known']===2,'Unknown counts are not zero');
     check($m['regions']['world']['metrics']['pushes']['positive_count']===1 && $m['regions']['world']['metrics']['pushes']['zero_count']===259,'Zero tail keeps all known zero values');
     $zeroRows=json_decode(gzdecode(file_get_contents($dir.'/public/rank/world/zero/1.json.gz')),true);
     check(count($zeroRows)===260,'Shared rows contain each eligible account once');
     $idx=json_decode(gzdecode(file_get_contents($dir.'/public/rank/world/zero-index.json.gz')),true);
     check($idx['pushes'][0]===[1,259] && $idx['reviews'][0]===[1,260],'Exact prefix counts for zero ranks');
-    check($m['schema']===4 && $m['compression']==='gzip','Compressed schema');
+    check($m['schema']===5 && $m['compression']==='gzip','Compressed schema');
     check($m['regions']['BR']['metrics']['commits']['count']===2,'Global and regional ranks agree');
     check((int)$db->pdo->query('SELECT SUM(events) FROM rolling')->fetchColumn()===2,'Rolling counter agrees with archive');
     $db->syncRolling(gmdate('Y-m-d',time()+86400));
@@ -120,6 +120,24 @@ try {
     check((int)$db->pdo->query('SELECT COUNT(*) FROM actors WHERE id=1')->fetchColumn()===0,'Opt-out survives discovery');
     check((int)$db->pdo->query('SELECT COUNT(*) FROM daily WHERE actor_id=1')->fetchColumn()===0,'Opt-out cascades');
 
+    $denseDb=new Database(':memory:');
+    $st=$denseDb->actorStatement();
+    for($i=1;$i<=1400;$i++){
+        $st->execute(['id'=>$i,'login'=>sprintf('dense-%05d',$i),'bot'=>0,'seen'=>$date,'source'=>'fixture']);
+    }
+    $denseDb->pdo->exec("UPDATE actors SET country='BR' WHERE id%10=0");
+    $dm=(new Exporter($denseDb))->write($dir.'/dense');
+    $zz=$dm['regions']['ZZ']['metrics']['events'];
+    check($zz['count']===1260 && $zz['zero_count']===1260 && $zz['zero_from_world']===true,'Dense unknown zero region reuses global chunks');
+    check(!is_dir($dir.'/dense/rank/ZZ/zero'),'No redundant unknown zero data');
+    $zi=json_decode(gzdecode(file_get_contents($dir.'/dense/rank/ZZ/zero-index.json.gz')),true);
+    check($zi['events']===[[1,900],[2,1260]],'Exact filtered prefix counts');
+    $denseDb->pdo->exec("UPDATE actors SET commits=1,contributions=1,all_contributions=1");
+    $dm=(new Exporter($denseDb))->write($dir.'/dense-positive');
+    $zz=$dm['regions']['ZZ']['metrics']['commits'];
+    check($zz['positive_from_world']===true && $zz['count']===1260 && $zz['chunks']===2,'Dense positive ranking reuses global chunks');
+    check(!is_dir($dir.'/dense-positive/rank/ZZ/commits'),'No redundant unknown positive data');
+    check(json_decode(gzdecode(file_get_contents($dir.'/dense-positive/rank/ZZ/commits-index.json.gz')),true)===[[1,900],[2,1260]],'Exact positive prefix counts');
     $compactDb=new Database(':memory:');
     $compactDb->actorStatement()->execute(['id'=>77,'login'=>'compact','bot'=>0,'seen'=>$date,'source'=>'fixture']);
     $compactDb->pdo->exec("INSERT INTO daily VALUES (77,'2000-01-01',100,50,10,5,0)");
@@ -203,6 +221,100 @@ try {
     check($g[0]['commits']===10000 && $g[1]['commits']===20000 && $g[2]['login']==='new-login','Retry by immutable ID and split contribution fields');
     check($g[2]['contributions']===30090 && $g[3]['commits']===50000 && $g[3]['status']==='retry','Restricted aggregate and retention of stale metrics');
     check((int)$graphDb->pdo->query('SELECT COUNT(*) FROM actors WHERE metrics_at IS NOT NULL')->fetchColumn()===4,'Latest samples including retained earlier sample');
+    // Node IDs are acquired from existing API responses, never synthesized.
+    $nodeDb=new Database(':memory:');
+    $nodeMock=new class implements GitHubApi {
+        public array $queries=[];
+        public function github(string $path,?array $body=null):array{
+            if(str_starts_with($path,'users?')){
+                return [
+                    ['id'=>901,'login'=>'old-name','node_id'=>'opaque-node-one','type'=>'User'],
+                    ['id'=>902,'login'=>'another','node_id'=>'opaque-node-two','type'=>'User'],
+                    ['id'=>903,'login'=>'opted-out','node_id'=>'opaque-node-three','type'=>'User'],
+                ];
+            }
+            $this->queries[]=$body['query'];
+            check(str_contains($body['query'],'g0:nodes(ids:["opaque-node-one","opaque-node-two"])')||str_contains($body['query'],'g0:nodes(ids:["opaque-node-two","opaque-node-one"])'),'Known identities grouped by official node ID');
+            check(!str_contains($body['query'],'user(login:'),'Do not resolve known node IDs by login again');
+            $c=static fn(int $n)=>['totalCommitContributions'=>$n,'restrictedContributionsCount'=>0,'contributionCalendar'=>['totalContributions'=>$n+1]];
+            return ['data'=>['rateLimit'=>['remaining'=>100],'g0'=>[
+                ['databaseId'=>902,'id'=>'opaque-node-two-new','login'=>'another','location'=>'Brazil','contributionsCollection'=>$c(200)],
+                ['databaseId'=>901,'id'=>'opaque-node-one-new','login'=>'renamed','location'=>'Brazil','contributionsCollection'=>$c(100)],
+                ['databaseId'=>999,'id'=>'unrelated','login'=>'unrelated','contributionsCollection'=>$c(999)],
+            ]]];
+        }
+    };
+    $nodeDb->suppress([903]);
+    $nodes=new GitHub($nodeDb,$nodeMock);
+    $nodes->discover(1,10);
+    check((int)$nodeDb->pdo->query('SELECT COUNT(*) FROM actor_nodes')->fetchColumn()===2,'Suppressed IDs never enter node cache');
+    $nr=$nodes->refresh(2,10);
+    check($nr['updated']===2 && $nr['node_lookups']===2 && count($nodeMock->queries)===1,'Node batch reuses two identities in one query');
+    $r=$nodeDb->pdo->query('SELECT login,commits FROM actors WHERE id=901')->fetch();
+    check($r['login']==='renamed' && $r['commits']===100,'Response reassociated by numeric ID and login updated');
+    check($nodeDb->pdo->query('SELECT node_id FROM actor_nodes WHERE actor_id=901')->fetchColumn()==='opaque-node-one-new','Provider-issued replacement node ID cached');
+    check((int)$nodeDb->pdo->query('SELECT COUNT(*) FROM actors')->fetchColumn()===2,'Unrequested response identity ignored');
+    $nodeDb->suppress([901]);
+    check((int)$nodeDb->pdo->query('SELECT COUNT(*) FROM actor_nodes')->fetchColumn()===1,'Opt-out cascades to node cache');
+
+    $missingDb=new Database(':memory:');
+    $missingDb->actorStatement()->execute(['id'=>904,'login'=>'outdated','bot'=>0,'seen'=>$date,'source'=>'fixture']);
+    $missingMock=new class implements GitHubApi {
+        public int $graphql=0;
+        public int $rest=0;
+        public function github(string $path,?array $body=null):array{
+            if($path==='user/904'){++$this->rest;throw new RuntimeException('GitHub HTTP 404');}
+            ++$this->graphql;
+            return ['data'=>['u904'=>null,'rateLimit'=>['remaining'=>100]],'errors'=>[['type'=>'NOT_FOUND','path'=>['u904']]]];
+        }
+    };
+    $missingClient=new GitHub($missingDb,$missingMock);
+    $missingClient->refresh(1,10);
+    $missingDb->pdo->exec('UPDATE actors SET next_attempt=0 WHERE id=904');
+    $mr=$missingClient->refresh(1,10);
+    check($mr['identity_cooldowns']===1 && $missingMock->graphql===1 && $missingMock->rest===1,'NOT_FOUND triggers immutable REST lookup without redundant GraphQL');
+    check((int)$missingDb->pdo->query('SELECT next_attempt FROM actors WHERE id=904')->fetchColumn()>=time()+29*86400,'Confirmed ID 404 cached for 30 days');
+    $missingClient->refresh(1,10);
+    check($missingMock->rest===1 && $missingMock->graphql===1,'Missing identity cooldown prevents repeated queries');
+    $profileDb=new Database(':memory:');
+    foreach([911,912,913] as $id)$profileDb->actorStatement()->execute(['id'=>$id,'login'=>'profile-'.$id,'bot'=>0,'seen'=>$date,'source'=>'fixture']);
+    $profileMock=new class implements GitHubApi {
+        public array $queries=[];
+        public function github(string $path,?array $body=null):array{
+            $query=$body['query'];$this->queries[]=$query;
+            $data=['rateLimit'=>['remaining'=>100]];
+            preg_match_all('/u(\\d+):user/',$query,$matches);
+            if(str_contains($query,'known:nodes')){
+                $data['known']=[['databaseId'=>911,'id'=>'node-911','login'=>'profile-911'],['databaseId'=>912,'id'=>'node-912','login'=>'profile-912']];
+            }
+            if(str_contains($query,'g0:nodes')){
+                check(!preg_match('/login location/',$query),'Known fresh profiles do not request location during annual samples');
+                $data['g0']=[];
+                foreach([911,912] as $id)$data['g0'][]=['databaseId'=>$id,'id'=>'node-'.$id,'login'=>'profile-'.$id,'contributionsCollection'=>['totalCommitContributions'=>3,'restrictedContributionsCount'=>0,'contributionCalendar'=>['totalContributions'=>4]]];
+            }
+            foreach($matches[1] as $id){
+                $id=(int)$id;
+                $u=['databaseId'=>$id,'id'=>'node-'.$id,'login'=>'profile-'.$id,'location'=>$id===911?'Brazil':null];
+                if(str_contains($query,'contributionsCollection'))$u['contributionsCollection']=['totalCommitContributions'=>3,'restrictedContributionsCount'=>0,'contributionCalendar'=>['totalContributions'=>4]];
+                $data['u'.$id]=$u;
+            }
+            $errors=[];
+            if(!str_contains($query,'contributionsCollection')&&isset($data['u913']))$errors=[['type'=>'RESOURCE_LIMITS_EXCEEDED','path'=>['u913','location']]];
+            return ['data'=>$data,'errors'=>$errors];
+        }
+    };
+    $pc=new GitHub($profileDb,$profileMock);
+    $pr=$pc->profiles(3,10);
+    check($pr['updated']===2 && $pr['requests']===1,'Cheap profile query persists verified null and non-null locations');
+    check((int)$profileDb->pdo->query('SELECT COUNT(commits) FROM actors')->fetchColumn()===0,'Identity-only queries never fabricate annual counts');
+    check((int)$profileDb->pdo->query('SELECT COUNT(profile_at) FROM actors')->fetchColumn()===2,'Errored location is not marked checked');
+    // Check cache reuse and preserve the measured country even though the subsequent response omits location.
+    $profileDb->pdo->exec('UPDATE actors SET next_attempt=2147483647 WHERE id=913');
+    $pr=$pc->profiles(3,10);
+    check($pr['attempted']===0 && count($profileMock->queries)===1,'Completed profile discovery not repeated');
+    $rr=$pc->refresh(2,10);
+    check($rr['updated']===2,'Annual queries reuse known node IDs and cached profiles');
+    check($profileDb->pdo->query('SELECT country FROM actors WHERE id=911')->fetchColumn()==='BR','Omitted location must not overwrite cached country');
     $partDb=new Database(':memory:');
     $partDb->actorStatement()->execute(['id'=>99,'login'=>'partial','bot'=>0,'seen'=>$date,'source'=>'fixture']);
     $partial=new class implements GitHubApi {
