@@ -14,7 +14,7 @@ use RuntimeException;
 final class MetricsDelta
 {
     private const META=['users_since','rest_retry_at','graphql_retry_at','graphql_batch_v3','graphql_heavy_batch_v1',
-        'last_discover','last_profiles','last_refresh'];
+        'last_discover','last_profiles','last_refresh','last_api_cycle'];
     private const ACTOR_COLUMNS='id,login,country,bot,seen_at,discovery,profile_at,metrics_at,next_attempt,failures,commits,contributions,all_contributions,status,window_start,window_end';
 
     private static function attach(PDO $pdo,string $name,string $path):void

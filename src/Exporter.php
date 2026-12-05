@@ -24,17 +24,18 @@ final class Exporter
     private int $bytes=0;
     private AssetVersions $versions;
     private string $outputRoot;
+    private int $gzipLevel=6;
 
     public function __construct(private readonly Database $db,private readonly bool $compress=true) {}
 
-    private function json(string $file,array $data,bool $compress=true,int $level=3): string
+    private function json(string $file,array $data,bool $compress=true): string
     {
         $payload=json_encode($data,JSON_THROW_ON_ERROR|JSON_UNESCAPED_SLASHES|JSON_UNESCAPED_UNICODE);
         $digest=AssetVersions::digest($payload);
         $this->versions->add(substr($file,strlen($this->outputRoot)+1),$digest);
         if($compress && $this->compress){
             $file.='.gz';
-            $payload=gzencode($payload,$level);
+            $payload=gzencode($payload,$this->gzipLevel);
             if($payload===false)throw new RuntimeException('Compression failed');
         }
         if(!is_dir(dirname($file)) && !mkdir(dirname($file),0775,true) && !is_dir(dirname($file))){
@@ -53,6 +54,8 @@ final class Exporter
         if(!mkdir($dir,0775,true))throw new RuntimeException('Cannot create export directory');
         $this->files=0;$this->bytes=0;
         $this->versions=new AssetVersions();
+        $requested=getenv('ATLAS_GZIP_LEVEL');
+        $this->gzipLevel=$requested===false?6:max(3,min(9,(int)$requested));
         $this->outputRoot=rtrim($dir,'/');
         $dir=$this->outputRoot;
         $started=microtime(true);
@@ -67,7 +70,9 @@ final class Exporter
         $prefix=$accounts<500000?2:($accounts<8000000?3:4);
         $floor=$pdo->quote($start.'T00:00:00Z');
         $manifest=[
-            'schema'=>6,'profile_encoding'=>'sparse-columns-v1','profile_defaults'=>ProfileCodec::DEFAULTS,'version_block_size'=>AssetVersions::BLOCK_SIZE,'zero_masks'=>self::SHARED_ZEROS,'compression'=>$this->compress?'gzip':'none','profile_prefix'=>$prefix,
+            'schema'=>6,'profile_encoding'=>'sparse-columns-v1','profile_defaults'=>ProfileCodec::DEFAULTS,'version_block_size'=>AssetVersions::BLOCK_SIZE,'zero_masks'=>self::SHARED_ZEROS,'compression'=>$this->compress?'gzip':'none','gzip_level'=>$this->compress?$this->gzipLevel:null,'profile_prefix'=>$prefix,
+            'publication_fingerprint'=>getenv('ATLAS_PUBLICATION_FINGERPRINT')?:null,
+            'publication_revision'=>getenv('GITHUB_SHA')?:null,
             'generated_at'=>gmdate('Y-m-d\TH:i:s\Z'),'page_size'=>self::PAGE_SIZE,'chunk_size'=>self::CHUNK_SIZE,
             'window_start'=>$start,'accounts'=>$accounts,
             'metrics_known'=>(int)$pdo->query('SELECT COUNT(commits) FROM ranking')->fetchColumn(),
@@ -90,6 +95,8 @@ final class Exporter
                 'metrics_are_github_contribution_samples'=>true,
             ],'metrics'=>self::METRICS,'regions'=>[],
             'partial_samples'=>(int)$pdo->query('SELECT COUNT(*) FROM metric_parts')->fetchColumn(),
+            'last_api_cycle'=>json_decode($this->db->meta('last_api_cycle','null'),true),
+            'last_archive_full'=>json_decode($this->db->meta('last_archive_full','null'),true),
             'last_api_merge'=>json_decode($this->db->meta('last_api_merge','null'),true),
             'last_profiles'=>json_decode($this->db->meta('last_profiles','null'),true),
             'last_discover'=>json_decode($this->db->meta('last_discover','null'),true),
@@ -159,14 +166,14 @@ final class Exporter
         $bucket=null;$records=[];
         while($row=$stmt->fetch()){
             if($bucket!==null && $bucket!==$row['bucket']){
-                $this->json("$dir/users/$bucket.json",ProfileCodec::encode($records),true,6);
+                $this->json("$dir/users/$bucket.json",ProfileCodec::encode($records));
                 $records=[];
             }
             $bucket=$row['bucket'];
             unset($row['bucket'],$row['status'],$row['bot']);
             $records[]=$row;
         }
-        if($bucket!==null)$this->json("$dir/users/$bucket.json",ProfileCodec::encode($records),true,6);
+        if($bucket!==null)$this->json("$dir/users/$bucket.json",ProfileCodec::encode($records));
         $manifest['asset_versions']=$this->versions->catalogs(fn(string $path,array $values):string=>$this->json("$dir/$path",$values));
         // The manifest and coverage remain ordinary JSON and document every source/checksum.
         $this->json("$dir/coverage.json",$pdo->query('SELECT h.*,s.raw_lines,s.invalid,s.duplicates,r.original_sha256,r.original_events,r.original_bytes,r.mirror_sha256,r.mirror_events,r.mirror_bytes,r.reconciled_at FROM hours h LEFT JOIN archive_stats s ON s.hour=h.hour LEFT JOIN archive_reconciliations r ON r.hour=h.hour WHERE h.hour>='.$floor.' ORDER BY h.hour')->fetchAll(),false);

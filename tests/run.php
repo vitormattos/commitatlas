@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
 require dirname(__DIR__).'/vendor/autoload.php';
-use CommitAtlas\{Archive,ArchiveRunner,AssetVersions,BulkImport,Country,Database,Delta,Exporter,GitHub,GitHubApi,Http,MetricsDelta,Reconcile,ReviewRepair};
+use CommitAtlas\{Archive,ArchiveRunner,AssetVersions,BulkImport,Country,CycleBudget,Database,Delta,Exporter,GitHub,GitHubApi,Http,MetricsDelta,Publication,Reconcile,Recovery,ReviewRepair};
 function check(bool $value,string $message):void { if(!$value)throw new RuntimeException($message); }
 $db=new Database(':memory:');
 $archive=new Archive($db,new Http());
@@ -171,6 +171,76 @@ try {
     check($result['expired_daily_rows']===1 && $result['expired_hours']===1,'Only expired archive data removed');
     check((int)$compactDb->pdo->query('SELECT SUM(events) FROM rolling')->fetchColumn()===10,'Compaction preserves exact rolling metrics');
     check((int)$compactDb->pdo->query("SELECT COUNT(*) FROM sqlite_master WHERE name IN ('snapshots','actors_queue')")->fetchColumn()===0,'Obsolete snapshots and broad index removed');
+    $indexDb=new Database(':memory:');
+    $stmt=$indexDb->actorStatement();
+    for($id=1;$id<=1100;$id++)$stmt->execute(['id'=>$id,'login'=>'index-'.$id,'bot'=>0,'seen'=>$date,'source'=>'fixture']);
+    $indexDb->pdo->exec("DROP INDEX actors_pending_active;CREATE INDEX actors_pending_active ON actors(seen_at DESC,id) WHERE metrics_at IS NULL AND failures=0 AND seen_at>'1970-01-01T00:00:00Z';CREATE INDEX actors_pending_id ON actors(id) WHERE metrics_at IS NULL AND failures=0");
+    $before=$indexDb->pdo->query("SELECT id FROM actors WHERE metrics_at IS NULL AND failures=0 AND seen_at>'1970-01-01T00:00:00Z' ORDER BY seen_at DESC,id LIMIT 100")->fetchAll();
+    $ir=$indexDb->compact();
+    $after=$indexDb->pdo->query("SELECT id FROM actors WHERE metrics_at IS NULL AND failures=0 AND seen_at>'1970-01-01T00:00:00Z' ORDER BY seen_at DESC,id LIMIT 100")->fetchAll();
+    check($before===$after && $ir['indexes_changed'],'Slim indexes preserve deterministic queue order');
+    check(count($indexDb->pdo->query('PRAGMA index_info(actors_pending_active)')->fetchAll())===1,'Implicit rowid provides tie-break');
+    check(!(bool)$indexDb->pdo->query("SELECT 1 FROM sqlite_master WHERE name='actors_pending_id'")->fetchColumn(),'Dense pending ID index removed');
+    $indexDb->pdo->exec("UPDATE actors SET metrics_at='2026-01-01' WHERE id<=1000");
+    $indexDb->compact();
+    check((bool)$indexDb->pdo->query("SELECT 1 FROM sqlite_master WHERE name='actors_pending_id'")->fetchColumn(),'Sparse pending ID index restored when useful');
+    $recPath=$dir.'/recovery.sqlite';
+    $recDb=new Database($recPath);
+    $rejected=false;
+    try{Recovery::stamp($recPath,'archive','123');}catch(RuntimeException){$rejected=true;}
+    check($rejected,'Unfinished archive not eligible for recovery');
+    $recDb->setMeta('last_collect','{"hours":1}');
+    Recovery::stamp($recPath,'archive','123');
+    Recovery::verify($recPath,'archive','123');
+    $rejected=false;try{Recovery::verify($recPath,'archive','124');}catch(RuntimeException){$rejected=true;}
+    check($rejected,'Recovered archive must match exact artifact ID');
+    $recDb->setMeta('api_base_generation','generation');
+    Recovery::stamp($recPath,'api','123');
+    $rejected=false;try{Recovery::verify($recPath,'archive','123');}catch(RuntimeException){$rejected=true;}
+    check($rejected,'Different lane cannot use the same recovery seal');
+    $generationBase=new Database(':memory:');
+    $generationBase->setMeta('checkpoint_generation','archive-generation-a');
+    Delta::plan($generationBase,$dir.'/gen-plan.sqlite');
+    $genPlan=new Database($dir.'/gen-plan.sqlite');
+    $genDelta=Delta::create($genPlan,$dir.'/gen-delta.sqlite',[]);
+    check($genDelta->meta('archive_base_generation')==='archive-generation-a','Archive plan propagates exact generation');
+    $generationBase->setMeta('checkpoint_generation','archive-generation-b');
+    $rejected=false;
+    try{Delta::merge($generationBase,$dir.'/gen-delta.sqlite');}catch(RuntimeException){$rejected=true;}
+    check($rejected,'Wrong archive generation cannot be merged');
+    $generationBase->setMeta('checkpoint_generation','archive-generation-a');
+    check(Delta::merge($generationBase,$dir.'/gen-delta.sqlite')['merged_hours']===0,'Matching archive generation accepted');
+    $fpDb=new Database(':memory:');
+    $fpDb->actorStatement()->execute(['id'=>1,'login'=>'visible','bot'=>0,'seen'=>$date,'source'=>'fixture']);
+    $at=time();
+    $f1=Publication::fingerprint($fpDb,'revision-one',$at);
+    $fpDb->setMeta('last_refresh','{"elapsed_seconds":99}');
+    $fpDb->setMeta('graphql_retry_at','123');
+    $fpDb->pdo->exec('UPDATE actors SET next_attempt=99,failures=3 WHERE id=1');
+    check(Publication::fingerprint($fpDb,'revision-one',$at)===$f1,'Queue-only changes do not trigger publication');
+    check(Publication::fingerprint($fpDb,'revision-two',$at)!==$f1,'Site code revision invalidates publication');
+    $fpDb->pdo->exec("UPDATE actors SET country='BR' WHERE id=1");
+    $f2=Publication::fingerprint($fpDb,'revision-one',$at);
+    check($f2!==$f1,'Location change invalidates publication');
+    $fpDb->pdo->exec('UPDATE actors SET commits=0,contributions=0,all_contributions=0 WHERE id=1');
+    $f3=Publication::fingerprint($fpDb,'revision-one',$at);
+    check($f3!==$f2,'Known zero is distinct from unknown sample');
+    $fpDb->pdo->exec("UPDATE actors SET status='retry' WHERE id=1");
+    check(Publication::fingerprint($fpDb,'revision-one',$at)!==$f3,'Visible sample status invalidates publication');
+    $f4=Publication::fingerprint($fpDb,'revision-one',$at);
+    $fpDb->suppress([1]);
+    check(Publication::fingerprint($fpDb,'revision-one',$at)!==$f4,'Opt-out invalidates publication');
+    check(Publication::fingerprint($fpDb,'revision-one',$at+86400)!==Publication::fingerprint($fpDb,'revision-one',$at),'UTC rollover invalidates rolling coverage');
+    $fast=CycleBudget::api(['attempted'=>1000,'updated'=>1000,'elapsed_seconds'=>20],['attempted'=>1000,'elapsed_seconds'=>100],0,0,$at,true);
+    check($fast['profile_seconds']===180 && $fast['profile_limit']===8000 && $fast['annual_limit']===12000 && $fast['total_seconds']===2700,'Fast lanes expand only within the plan and time budget');
+    $slow=CycleBudget::api(['attempted'=>100,'updated'=>1,'elapsed_seconds'=>20],[],0,0,$at,true);
+    check($slow['profile_seconds']===90 && $slow['profile_limit']===4000,'Slow profile lane yields time to annual sampling');
+    $blocked=CycleBudget::api([],[],$at+4000,$at+4000,$at,true);
+    check($blocked['profile_seconds']===0 && $blocked['rest_seconds']===0,'Respect persisted API cooldowns');
+    $large=CycleBudget::archive(['historical_budget'=>144,'mirror_budget'=>24,'hours'=>168,'elapsed_seconds'=>240]);
+    check($large['historical']>144 && $large['mirror']>24 && $large['seconds']===1500,'Fast archive grows without more concurrency');
+    $small=CycleBudget::archive(['historical_budget'=>144,'mirror_budget'=>24,'hours'=>50,'elapsed_seconds'=>200,'stop_reasons'=>['disk_reserve']]);
+    check($small['historical']<144 && $small['mirror']<24,'Disk pressure shrinks archive workload');
     $freshDb=new Database(':memory:');
     foreach([[301,6,1,true],[302,10,1,false],[303,31,1,false],[304,89,0,false],[305,91,0,false],[306,8,1,true],[307,0,null,true]] as [$id,$age,$value,$active]){
         $sample=gmdate('Y-m-d\\TH:i:s\\Z',time()-$age*86400);

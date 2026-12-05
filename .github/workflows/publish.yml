@@ -32,6 +32,7 @@ jobs:
       - run: composer build
       - run: node --check source/assets/site.js
       - run: node tests/browser.mjs
+      - run: python3 tests/recovery.py
   prepare:
     if: github.event_name != 'pull_request'
     needs: validate
@@ -42,9 +43,15 @@ jobs:
       actions: read
     outputs:
       base_run: ${{ steps.base.outputs.run }}
+      base_artifact: ${{ steps.base.outputs.artifact }}
+      recover_archive: ${{ steps.recovery.outputs.recover_archive }}
+      recover_api: ${{ steps.recovery.outputs.recover_api }}
       plan_ready: ${{ steps.base.outputs.plan_ready }}
       api_plan_ready: ${{ steps.base.outputs.api_plan_ready }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
       - name: Pin the newest complete checkpoint
         id: base
         env:
@@ -68,6 +75,7 @@ jobs:
             fi
           fi
           echo "run=$run" >> "$GITHUB_OUTPUT"
+          echo "artifact=$(jq -r '.id // 0' <<< "$state")" >> "$GITHUB_OUTPUT"
           plan_ready=false
           if [ -n "$run" ]; then
             plan_ready=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts?name=atlas-plan" | jq --arg created "$state_created" 'any(.artifacts[]; .expired == false and .created_at >= $created)')
@@ -78,6 +86,12 @@ jobs:
             api_plan_ready=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts?name=atlas-api-plan" | jq --arg created "$state_created" 'any(.artifacts[]; .expired == false and .created_at >= $created)')
           fi
           echo "api_plan_ready=$api_plan_ready" >> "$GITHUB_OUTPUT"
+      - name: Find completed work from interrupted publications
+        id: recovery
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_ARTIFACT: ${{ steps.base.outputs.artifact }}
+        run: python3 bin/recover-deltas.py
   archive:
     needs: prepare
     runs-on: ubuntu-latest
@@ -109,20 +123,42 @@ jobs:
         with:
           base-run: ${{ needs.prepare.outputs.base_run }}
           token: ${{ github.token }}
+      - name: Recover sealed archive work
+        id: recovered_archive
+        continue-on-error: true
+        if: needs.prepare.outputs.recover_archive != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RECOVER_RUN: ${{ needs.prepare.outputs.recover_archive }}
+          BASE_ARTIFACT: ${{ needs.prepare.outputs.base_artifact }}
+        run: |
+          mkdir -p state
+          if gh run download "$RECOVER_RUN" -n "atlas-delta-v1-$BASE_ARTIFACT" -D state --repo "$GITHUB_REPOSITORY" &&
+             php bin/atlas.php verify-delta state/delta.sqlite archive "$BASE_ARTIFACT"; then
+            echo "Recovered archive delta"
+          else
+            rm -f -- state/delta.sqlite
+            exit 1
+          fi
       - name: Collect independent archive delta
+        if: steps.recovered_archive.outcome != 'success'
         env:
           ARCHIVE_SOURCE: auto
           FULL: ${{ github.event_name == 'schedule' || inputs.mode == 'full' }}
         run: |
           if [ "$FULL" = true ]; then
-            php -d memory_limit=512M bin/atlas.php collect-delta state/delta.sqlite 144 1500 24 2 || echo "::warning::Some archive work failed; preserving successful hours"
+            ATLAS_ADAPTIVE_ARCHIVE=1 php -d memory_limit=512M bin/atlas.php collect-delta state/delta.sqlite 144 1500 24 2 || echo "::warning::Some archive work failed; preserving successful hours"
           else
             php -d memory_limit=512M bin/atlas.php collect-delta state/delta.sqlite 4 240 2 2 || echo "::warning::Some archive work failed; preserving successful hours"
           fi
           test -s state/delta.sqlite
+      - name: Seal archive delta
+        env:
+          BASE_ARTIFACT: ${{ needs.prepare.outputs.base_artifact }}
+        run: php bin/atlas.php stamp-delta state/delta.sqlite archive "$BASE_ARTIFACT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: atlas-delta
+          name: atlas-delta-v1-${{ needs.prepare.outputs.base_artifact }}
           path: state/delta.sqlite
           retention-days: 1
           overwrite: true
@@ -152,7 +188,7 @@ jobs:
         continue-on-error: true
         run: |
           set -euo pipefail
-          php -d memory_limit=384M bin/atlas.php prepare-review-repair state/review-repair 2 > state/review-result.json
+          php -d memory_limit=384M bin/atlas.php prepare-review-repair state/review-repair 3 > state/review-result.json
           cat state/review-result.json
           echo "ready=$(jq -r '.prepared > 0' state/review-result.json)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -177,8 +213,25 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/runtime
+      - name: Recover sealed API work
+        id: recovered_api
+        continue-on-error: true
+        if: needs.prepare.outputs.api_plan_ready == 'true' && needs.prepare.outputs.recover_api != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RECOVER_RUN: ${{ needs.prepare.outputs.recover_api }}
+          BASE_ARTIFACT: ${{ needs.prepare.outputs.base_artifact }}
+        run: |
+          mkdir -p state
+          if gh run download "$RECOVER_RUN" -n "atlas-api-delta-v1-$BASE_ARTIFACT" -D state --repo "$GITHUB_REPOSITORY" &&
+             php bin/atlas.php verify-delta state/atlas-api-delta.sqlite api "$BASE_ARTIFACT"; then
+            echo "Recovered API delta"
+          else
+            rm -f -- state/atlas-api-delta.sqlite
+            exit 1
+          fi
       - name: Restore bounded API work plan
-        if: needs.prepare.outputs.api_plan_ready == 'true'
+        if: needs.prepare.outputs.api_plan_ready == 'true' && steps.recovered_api.outcome != 'success'
         env:
           GH_TOKEN: ${{ github.token }}
           BASE_RUN: ${{ needs.prepare.outputs.base_run }}
@@ -194,29 +247,29 @@ jobs:
           base-run: ${{ needs.prepare.outputs.base_run }}
           token: ${{ github.token }}
       - name: Enrich cached profiles then enumerate public users
+        if: steps.recovered_api.outcome != 'success'
         env:
           GITHUB_TOKEN: ${{ github.token }}
           FULL: ${{ github.event_name == 'schedule' || inputs.mode == 'full' }}
         run: |
-          # REST discovery must be last. An identity not present in the work
-          # plan might already have a valid cached sample in the full base.
           if [ "$FULL" = true ]; then
-            php bin/atlas.php profiles 4000 120 || echo "::warning::Identity enrichment incomplete"
-            php bin/atlas.php refresh 6000 2400 || echo "::warning::GraphQL refresh incomplete"
-            php bin/atlas.php discover 500 180 || echo "::warning::REST discovery incomplete"
+            php bin/atlas.php api-cycle full
           else
-            php bin/atlas.php profiles 512 20 || echo "::warning::Identity enrichment incomplete"
-            php bin/atlas.php refresh 600 180 || echo "::warning::GraphQL refresh incomplete"
-            php bin/atlas.php discover 10 45 || echo "::warning::REST discovery incomplete"
+            php bin/atlas.php api-cycle smoke
           fi
           test -s state/atlas.sqlite
       - name: Seal only modified API records
-        if: needs.prepare.outputs.api_plan_ready == 'true'
+        if: needs.prepare.outputs.api_plan_ready == 'true' && steps.recovered_api.outcome != 'success'
         run: php bin/atlas.php api-seal state/atlas-api-delta.sqlite
+      - name: Seal API recovery metadata
+        if: needs.prepare.outputs.api_plan_ready == 'true'
+        env:
+          BASE_ARTIFACT: ${{ needs.prepare.outputs.base_artifact }}
+        run: php bin/atlas.php stamp-delta state/atlas-api-delta.sqlite api "$BASE_ARTIFACT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: needs.prepare.outputs.api_plan_ready == 'true'
         with:
-          name: atlas-api-delta
+          name: atlas-api-delta-v1-${{ needs.prepare.outputs.base_artifact }}
           path: state/atlas-api-delta.sqlite
           retention-days: 1
           overwrite: true
@@ -231,7 +284,7 @@ jobs:
           overwrite: true
           if-no-files-found: error
   publish:
-    if: ${{ always() && !cancelled() && needs.prepare.result == 'success' && (needs.archive.result == 'success' || needs.refresh.result == 'success') }}
+    if: ${{ always() && !cancelled() && needs.prepare.result == 'success' }}
     needs: [prepare, archive, refresh]
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -246,32 +299,66 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/runtime
+      - name: Identify sealed work available from this run
+        id: available
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_ARTIFACT: ${{ needs.prepare.outputs.base_artifact }}
+          API_PLAN: ${{ needs.prepare.outputs.api_plan_ready }}
+          REFRESH_RESULT: ${{ needs.refresh.result }}
+        run: |
+          set -euo pipefail
+          artifacts=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100")
+          present() { jq -r --arg name "$1" 'any(.artifacts[]; .name == $name and .expired == false)' <<< "$artifacts"; }
+          archive=$(present "atlas-delta-v1-$BASE_ARTIFACT")
+          api=false
+          metrics=false
+          if [ "$API_PLAN" = true ]; then
+            api=$(present "atlas-api-delta-v1-$BASE_ARTIFACT")
+          elif [ "$REFRESH_RESULT" = success ]; then
+            metrics=$(present atlas-metrics)
+          fi
+          if [ "$archive" = false ] && [ "$api" = false ] && [ "$metrics" = false ]; then
+            echo "::error::No sealed work is available; preserving the previous checkpoint."
+            exit 1
+          fi
+          echo "archive=$archive" >> "$GITHUB_OUTPUT"
+          echo "api=$api" >> "$GITHUB_OUTPUT"
+          echo "metrics=$metrics" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        if: needs.refresh.result == 'success' && needs.prepare.outputs.api_plan_ready != 'true'
+        if: steps.available.outputs.metrics == 'true'
         with:
           name: atlas-metrics
           path: state
       - uses: ./.github/actions/restore
-        if: needs.refresh.result != 'success' || needs.prepare.outputs.api_plan_ready == 'true'
+        if: steps.available.outputs.metrics != 'true'
         with:
           base-run: ${{ needs.prepare.outputs.base_run }}
           token: ${{ github.token }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        if: needs.refresh.result == 'success' && needs.prepare.outputs.api_plan_ready == 'true'
+        if: steps.available.outputs.api == 'true'
         with:
-          name: atlas-api-delta
+          name: atlas-api-delta-v1-${{ needs.prepare.outputs.base_artifact }}
           path: state
       - name: Merge API changes against the pinned generation
-        if: needs.refresh.result == 'success' && needs.prepare.outputs.api_plan_ready == 'true'
-        run: php -d memory_limit=512M bin/atlas.php api-merge state/atlas-api-delta.sqlite
+        if: steps.available.outputs.api == 'true'
+        env:
+          BASE_ARTIFACT: ${{ needs.prepare.outputs.base_artifact }}
+        run: |
+          php bin/atlas.php verify-delta state/atlas-api-delta.sqlite api "$BASE_ARTIFACT"
+          php -d memory_limit=512M bin/atlas.php api-merge state/atlas-api-delta.sqlite
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        if: needs.archive.result == 'success'
+        if: steps.available.outputs.archive == 'true'
         with:
-          name: atlas-delta
+          name: atlas-delta-v1-${{ needs.prepare.outputs.base_artifact }}
           path: state
       - name: Merge nonoverlapping archive hours transactionally
-        if: needs.archive.result == 'success'
-        run: php -d memory_limit=512M bin/atlas.php merge-delta state/delta.sqlite
+        if: steps.available.outputs.archive == 'true'
+        env:
+          BASE_ARTIFACT: ${{ needs.prepare.outputs.base_artifact }}
+        run: |
+          php bin/atlas.php verify-delta state/delta.sqlite archive "$BASE_ARTIFACT"
+          php -d memory_limit=512M bin/atlas.php merge-delta state/delta.sqlite
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         if: needs.archive.outputs.repair_ready == 'true'
         continue-on-error: true
@@ -326,12 +413,46 @@ jobs:
           retention-days: 90
           overwrite: true
           if-no-files-found: error
+      - name: Check whether public data or site code changed
+        id: publication
+        run: |
+          set -euo pipefail
+          fingerprint=$(php -d memory_limit=512M bin/atlas.php publication-fingerprint "$GITHUB_SHA")
+          [[ "$fingerprint" =~ ^[a-f0-9]{64}$ ]]
+          echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
+          owner=$(printf '%s' "$GITHUB_REPOSITORY" | cut -d/ -f1)
+          repo=$(printf '%s' "$GITHUB_REPOSITORY" | cut -d/ -f2)
+          # A missing or unreachable publication must never cause a skipped deploy.
+          previous=$(curl --silent --show-error --fail --max-time 15 "https://$owner.github.io/$repo/data/manifest.json" || true)
+          unchanged=false
+          level=6
+          if jq -e --arg hash "$fingerprint" '.publication_fingerprint == $hash and .accounts > 0' <<< "$previous" >/dev/null 2>&1; then
+            unchanged=true
+          fi
+          if jq -e '.export.payload_bytes >= 600000000' <<< "$previous" >/dev/null 2>&1; then
+            level=9
+          fi
+          echo "unchanged=$unchanged" >> "$GITHUB_OUTPUT"
+          echo "level=$level" >> "$GITHUB_OUTPUT"
       - name: Export all positions with gzip shards
+        if: steps.publication.outputs.unchanged != 'true'
+        env:
+          ATLAS_PUBLICATION_FINGERPRINT: ${{ steps.publication.outputs.fingerprint }}
+          ATLAS_GZIP_LEVEL: ${{ steps.publication.outputs.level }}
+
         run: |
           php -d memory_limit=512M bin/atlas.php export state/public > state/manifest-summary.json
           jq '{accounts,metrics_known,metrics_fresh,profiles_checked,archive,archive_failures,rest_cursor,last_discover,last_profiles,last_collect,last_refresh,last_api_merge,export}' state/manifest-summary.json
           jq -e '.accounts > 0' state/manifest-summary.json
+          size=$(du -sb state/public | cut -f1)
+          if [ "$ATLAS_GZIP_LEVEL" = 6 ] && [ "$size" -ge 900000000 ] && [ "$size" -lt 1050000000 ]; then
+            echo "::notice::Retrying near-capacity export with maximum compression"
+            rm -rf -- state/public
+            ATLAS_GZIP_LEVEL=9 php -d memory_limit=512M bin/atlas.php export state/public > state/manifest-summary.json
+            jq -e '.accounts > 0' state/manifest-summary.json
+          fi
       - name: Build static site
+        if: steps.publication.outputs.unchanged != 'true'
         id: build
         env:
           PAGES_BASE_URL: /${{ github.event.repository.name }}

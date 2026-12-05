@@ -3,7 +3,7 @@ declare(strict_types=1);
 
 require dirname(__DIR__) . '/vendor/autoload.php';
 
-use CommitAtlas\{Archive,ArchiveRunner,BulkImport,Database,Delta,Exporter,GitHub,Http,MetricsDelta,Reconcile,ReviewRepair};
+use CommitAtlas\{Archive,ArchiveRunner,BulkImport,CycleBudget,Database,Delta,Exporter,GitHub,Http,MetricsDelta,Publication,Reconcile,Recovery,ReviewRepair};
 
 date_default_timezone_set('UTC');
 $root = dirname(__DIR__);
@@ -24,10 +24,22 @@ try {
             $seconds=max(1,(int)($argv[3]??600));
             $mirror=max(0,(int)($argv[4]??1));
             $workers=max(1,min(2,(int)($argv[5]??1)));
+            $adaptive=getenv('ATLAS_ADAPTIVE_ARCHIVE')==='1' && $deltaPath!==null;
+            if($adaptive){
+                $budget=CycleBudget::archive(json_decode($db->meta('last_archive_full','{}'),true)?:[]);
+                $max=$budget['historical'];$mirror=$budget['mirror'];$seconds=$budget['seconds'];
+                echo json_encode(['archive_budget'=>$budget],JSON_THROW_ON_ERROR)."\n";
+            }
             $latest=(new DateTimeImmutable('now UTC'))->modify('-3 hours')->setTime((int)gmdate('G',time()-10800),0);
             $targets=$archive->targets($latest,$max,$mirror);
             if($deltaPath!==null){
                 $summary=ArchiveRunner::parallel($db,$deltaPath,$targets,$seconds,$workers);
+                if($adaptive){
+                    $summary['historical_budget']=$max;$summary['mirror_budget']=$mirror;
+                    $out=new Database($deltaPath);
+                    $out->setMeta('last_archive_full',json_encode($summary,JSON_THROW_ON_ERROR));
+                    unset($out);
+                }
             }else{
                 $summary=ArchiveRunner::run($db,$archive,$targets,$seconds);
             }
@@ -73,6 +85,17 @@ try {
             break;
         case 'refresh':
             echo json_encode($github->refresh(max(0,(int) ($argv[2] ?? 240)),max(1,(int) ($argv[3] ?? 240))),JSON_THROW_ON_ERROR)."\n";
+            break;
+        case 'api-cycle':
+            echo json_encode(CycleBudget::runApi($db,getenv('GITHUB_TOKEN')?:'',($argv[2]??'smoke')==='full'),JSON_THROW_ON_ERROR)."\n";
+            break;
+        case 'publication-fingerprint':
+            echo Publication::fingerprint($db,$argv[2]??'local')."\n";
+            break;
+        case 'stamp-delta':
+        case 'verify-delta':
+            $method=$command==='stamp-delta'?'stamp':'verify';
+            Recovery::$method($argv[2]??'', $argv[3]??'', $argv[4]??'');
             break;
         case 'api-plan':
             echo json_encode(MetricsDelta::plan($db,$argv[2]??throw new RuntimeException('API plan path required')),JSON_THROW_ON_ERROR)."\n";

@@ -1,0 +1,83 @@
+<?php
+declare(strict_types=1);
+namespace CommitAtlas;
+
+/** Bounded feedback control: never increase concurrency or bypass API cooldowns. */
+final class CycleBudget
+{
+    public static function api(array $profiles,array $refresh,int $graphqlRetry,int $restRetry,int $now,bool $full):array
+    {
+        if(!$full)return ['total_seconds'=>245,'profile_seconds'=>20,'profile_limit'=>512,'annual_limit'=>600,'rest_seconds'=>45,'rest_pages'=>10,'rest_max_seconds'=>45];
+        $rate=(float)($profiles['updated']??0)/max(1.0,(float)($profiles['elapsed_seconds']??1));
+        $profileSeconds=($profiles['attempted']??0)>=64 ? ($rate>=20?180:($rate<5?90:120)) : 120;
+        $profileLimit=max(4000,min(8000,(int)ceil($rate*$profileSeconds*1.4)));
+        $annualRate=(float)($refresh['attempted']??0)/max(1.0,(float)($refresh['elapsed_seconds']??1));
+        $annualLimit=max(6000,min(12000,(int)ceil($annualRate*2400*1.4)));
+        $restSeconds=$restRetry>$now+2700?0:180;
+        if($graphqlRetry>$now+300)$profileSeconds=0;
+        return ['total_seconds'=>2700,'profile_seconds'=>$profileSeconds,'profile_limit'=>$profileLimit,
+            'annual_limit'=>$annualLimit,'rest_seconds'=>$restSeconds,'rest_pages'=>500,
+            'rest_max_seconds'=>600];
+    }
+
+    public static function archive(array $last):array
+    {
+        $historical=max(72,min(384,(int)($last['historical_budget']??144)));
+        $mirror=max(12,min(60,(int)($last['mirror_budget']??24)));
+        if(!isset($last['elapsed_seconds']))return ['historical'=>$historical,'mirror'=>$mirror,'seconds'=>1500];
+        $elapsed=max(1.0,(float)$last['elapsed_seconds']);
+        $hours=max(0,(int)($last['hours']??0));
+        $failed=max(0,(int)($last['failed']??0));
+        $stops=$last['stop_reasons']??array_filter([$last['stop_reason']??null]);
+        if(in_array('disk_reserve',$stops,true)||($last['worker_errors']??0)>0){
+            $factor=0.65;
+        }elseif($failed>max(3,0.2*($hours+$failed))){
+            $factor=1.0;
+        }elseif($hours>=0.8*($historical+$mirror)){
+            $factor=max(0.75,min(1.6,1150/$elapsed));
+        }else{
+            // Some source hours may not exist yet; don't infer throughput
+            // from a short run that exhausted its eligible targets.
+            $factor=1.0;
+        }
+        return ['historical'=>max(72,min(384,(int)ceil($historical*$factor))),
+            'mirror'=>max(12,min(60,(int)ceil($mirror*$factor))),'seconds'=>1500];
+    }
+
+    public static function runApi(Database $db,string $token,bool $full):array
+    {
+        $now=time();
+        $plan=self::api(json_decode($db->meta('last_profiles','{}'),true)?:[],
+            json_decode($db->meta('last_refresh','{}'),true)?:[],
+            (int)$db->meta('graphql_retry_at','0'),(int)$db->meta('rest_retry_at','0'),$now,$full);
+        $deadline=$now+$plan['total_seconds'];
+        $result=['mode'=>$full?'full':'smoke','plan'=>$plan,'lanes'=>[]];
+        $run=function(string $lane,callable $action)use(&$result):void{
+            $start=microtime(true);
+            try{
+                $action();$status='completed';
+            }catch(\Throwable $e){
+                // Keep successful transactional work, without printing arbitrary upstream data.
+                $status='interrupted';
+                fwrite(STDERR,"API lane $lane interrupted; retaining committed results\n");
+            }
+            $result['lanes'][$lane]=['status'=>$status,'elapsed_seconds'=>round(microtime(true)-$start,2)];
+        };
+        if($plan['profile_seconds']>0&&(int)$db->meta('graphql_retry_at','0')<=time()){
+            $run('profiles',fn()=>(new GitHub($db,new Http($token)))->profiles($plan['profile_limit'],$plan['profile_seconds']));
+        }
+        // The annual lane can use time not spent on profile discovery. REST
+        // enumeration is always last so unplanned samples cannot be created.
+        $annualSeconds=max(0,min($full?2550:180,$deadline-time()-$plan['rest_seconds']));
+        if($annualSeconds>0&&(int)$db->meta('graphql_retry_at','0')<=time()){
+            $run('annual',fn()=>(new GitHub($db,new Http($token)))->refresh($plan['annual_limit'],$annualSeconds));
+        }
+        $restSeconds=max(0,min($plan['rest_max_seconds'],$deadline-time()));
+        if($restSeconds>0&&(int)$db->meta('rest_retry_at','0')<=time()){
+            $run('discovery',fn()=>(new GitHub($db,new Http($token)))->discover($plan['rest_pages'],$restSeconds));
+        }
+        $result['elapsed_seconds']=time()-$now;
+        $db->setMeta('last_api_cycle',json_encode($result,JSON_THROW_ON_ERROR));
+        return $result;
+    }
+}

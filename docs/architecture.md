@@ -33,3 +33,31 @@ GitHub Pages is limited to 1 GB; do not silently truncate rankings or provision 
 - Comparative archive quality checks, source manifests and cross-hour duplicate detection.
 - Continue within GitHub Actions and Pages without paid storage; measure capacity before changing any infrastructure.
 - Verify opt-out against older state artifacts and cached copies; a GitHub Pages update cannot retract third-party copies.
+
+
+## Interruption recovery and publication control
+
+Production recovery accepts only completed runs of the same publish workflow,
+from main in the same repository. API and archive artifacts carry the exact
+base artifact ID in their names and sealed SQLite metadata; API deltas also
+validate the base generation, and new archive plans propagate their generation.
+A missing or invalid recovered file falls back to a fresh lane. A publisher
+checks for available sealed artifacts even when an upstream job has failed.
+A new base is not created if neither lane produced recoverable work.
+Only uploaded, sealed deltas can be recovered: termination before sealing or
+upload still loses that runner's uncommitted or unuploaded work.
+
+The archive budget uses full-cycle throughput and disk pressure while retaining
+two workers, a 25-minute collection window and the existing disk reserve.
+The API controller reallocates unused time among profile discovery, annual
+sampling and REST enumeration, retaining the serial API model and cooldowns.
+REST enumeration always follows the annual lane.
+
+A semantic fingerprint includes public actor fields, rolling metrics, archive
+coverage and quality indicators, the UTC window and code revision. Compare it
+with the actually served Pages manifest; never assume a checkpoint upload was
+a successful deployment. Queue-only changes can save a new checkpoint without
+rebuilding and deploying a duplicate public dataset. Timing diagnostics remain
+at their last publication until meaningful data changes. The site defaults to
+gzip level 6, escalates to level 9 near capacity and never stores a duplicate
+permanent export. The 900 MB internal safety threshold remains in effect.

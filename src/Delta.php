@@ -30,6 +30,9 @@ final class Delta
             $plan->pdo->rollBack();
             throw $e;
         }
+        $plan->setMeta('last_archive_full',$base->meta('last_archive_full','{}'));
+        $generation=$base->meta('checkpoint_generation');
+        if($generation!=='')$plan->setMeta('archive_base_generation',$generation);
         return ['hours'=>(int)$plan->pdo->query('SELECT COUNT(*) FROM hours')->fetchColumn(),'bytes'=>filesize($path)];
     }
 
@@ -37,6 +40,8 @@ final class Delta
     {
         if(file_exists($path))throw new RuntimeException('Delta output must not exist');
         $delta=new Database($path);
+        $generation=$base->meta('archive_base_generation',$base->meta('checkpoint_generation'));
+        if($generation!=='')$delta->setMeta('archive_base_generation',$generation);
         $delta->suppress(array_map('intval',$base->pdo->query('SELECT id FROM suppressed')->fetchAll(\PDO::FETCH_COLUMN)));
         $read=$base->pdo->prepare('SELECT failures,next_attempt FROM archive_failures WHERE hour=?');
         $write=$delta->pdo->prepare('INSERT INTO archive_failures VALUES (?,?,?)');
@@ -55,6 +60,12 @@ final class Delta
         $pdo->exec('ATTACH DATABASE '.$pdo->quote(realpath($path)).' AS incoming');
         try{
             if($pdo->query('PRAGMA incoming.quick_check')->fetchColumn()!=='ok')throw new RuntimeException('Archive delta integrity check failed');
+            $expected=$base->meta('archive_base_generation',$base->meta('checkpoint_generation'));
+            $source=$pdo->query("SELECT value FROM incoming.meta WHERE key='archive_base_generation'")->fetchColumn();
+            // Existing pre-migration plans lack this marker; the workflow's
+            // exact base artifact seal still applies to those deltas.
+            if($expected!==''&&$source!==false&&$source!==$expected)
+                throw new RuntimeException('Archive delta belongs to a different checkpoint generation');
             $pdo->beginTransaction();
             if((int)$pdo->query('SELECT COUNT(*) FROM incoming.hours i JOIN main.hours m ON m.hour=i.hour')->fetchColumn()!==0){
                 throw new RuntimeException('Archive delta overlaps existing hours; refusing to double-count');
@@ -94,6 +105,8 @@ ON CONFLICT(hour) DO UPDATE SET failures=excluded.failures,next_attempt=excluded
 SQL);
             $last=$pdo->query("SELECT value FROM incoming.meta WHERE key='last_collect'")->fetchColumn();
             if($last!==false)$base->setMeta('last_collect',(string)$last);
+            $full=$pdo->query("SELECT value FROM incoming.meta WHERE key='last_archive_full'")->fetchColumn();
+            if($full!==false)$base->setMeta('last_archive_full',(string)$full);
             $pdo->commit();
             return ['merged_hours'=>$count,'accounts'=>(int)$pdo->query('SELECT COUNT(*) FROM actors')->fetchColumn()];
         }catch(\Throwable $e){

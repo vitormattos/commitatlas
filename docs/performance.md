@@ -414,3 +414,68 @@ versions improve browser caching, not incremental deployment on GitHub
 Pages. Automatic reuse of completed deltas after a failed publisher remains
 a separate improvement; any recovery must be tied to the exact pinned base
 generation and must not silently apply incompatible data.
+
+## Adaptive cycles, recoverable deltas and no-op deployments (2026-12-05)
+
+The production workflow now binds sealed archive and API artifacts to the
+exact pinned base artifact ID. Recovery candidates must come from a completed
+run of the same workflow, on main, in the same repository. Archive and API
+SQLite artifacts are integrity-checked and their seal is verified before
+merging. New archive plans propagate the checkpoint generation as well.
+Wrong generations are rejected; pre-migration archive plans still have the
+exact artifact seal. The publisher checks for sealed artifacts even if a
+producer's subsequent step fails. Failed recovery downloads or invalid seals
+fall back to fresh collection. Work not sealed and uploaded before a runner
+terminates is not recoverable. Temporary deltas expire after one day; no
+additional permanent datasets are retained.
+
+Full archive budgets start at 144 historical and 24 mirror hours, bounded
+to 72–384 and 12–60 respectively. Use the previous full-cycle throughput
+to increase the candidate budget only when the previous budget was substantially
+consumed; reduce it under disk pressure or worker errors. The 25-minute
+collection window and two workers remain unchanged. The API controller uses
+observed lane throughput, persistent cooldowns, and a shared 45-minute budget
+for full cycles. Profile candidates range from 4,000 to 8,000; annual candidates
+from 6,000 to 12,000, within the prepared work plan. REST enumeration is last
+and can use otherwise unused time (bounded to ten minutes). The short
+production smoke cycle remains bounded to 245 seconds. Requests stay serial;
+an individual in-flight request may finish after a phase deadline.
+
+SQLite already appends the integer rowid as a secondary-index tie-breaker.
+Remove duplicate explicit rowid columns. The pending-ID index is dropped
+when more than 70% of accounts are pending; recreated below 50% once there
+are at least 1,000 actors. The hysteresis avoids oscillation. On the same
+832,547-account checkpoint:
+- Current compacted SQLite: 170,323,968 bytes; slim indexes and dense
+  pending-ID index removal: 151,314,432 bytes (11.16% smaller).
+- ZIP artifact benchmark: 47,159,675 -> 44,834,125 bytes (4.93% smaller).
+- All three tested candidate-selection queries returned identical records
+  in identical order. The old-ID query remained a rowid table scan.
+- Larger 8/16 KiB pages did not improve compressed artifact size; retain
+  SQLite's 4 KiB page size. Vacuum only with sufficient disk reserve.
+
+On the same real checkpoint and schema 6, compare original compression
+(rank/catalog level 3, profiles level 6), all level 6, and all level 9:
+- Original: 30,124,673 payload bytes, 20.27 s export.
+- Level 6: 28,591,634 bytes, 20.70 s (5.09% smaller).
+- Level 9: 27,669,896 bytes, 27.09 s (8.15% smaller).
+All 6,694 compressed profile, ranking and catalog objects are byte-identical
+after decompression in all three exports. Default to 6; use 9 if the previous
+published payload is at least 600 MB, or retry once at level 9 after deleting
+a near-capacity level-6 temporary export. Preserve the 900 MB Pages safety
+budget; no extra stored export or external infrastructure.
+
+The semantic publication fingerprint took 3.177 seconds for 832,547 actors.
+It includes public profile and ranking rows, rolling window, quality/coverage,
+UTC day and code revision, not volatile execution diagnostics. A queue-only
+change does not alter the fingerprint. Compare against the served site, not
+a local checkpoint, and only skip export/build/deploy on an exact match.
+Unreachable or missing site data always triggers publication. A saved
+checkpoint is still required even when the public data did not change.
+
+Review-only correction increased from two to at most three hours per run.
+Offline tests cover exact generation and recovery provenance, wrong or
+unfinished seals, query order after index migration, density hysteresis,
+adaptive bounds, and publication invalidation on real visible changes.
+Production validation of recovery and the no-op branch still requires those
+conditions to occur; no live production failure is intentionally induced.

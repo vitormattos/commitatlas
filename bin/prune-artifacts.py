@@ -2,6 +2,7 @@
 """Retain the last two verified resumable checkpoints, not a history of exports."""
 import json
 import os
+import re
 import subprocess
 
 repo = os.environ["GITHUB_REPOSITORY"]
@@ -27,9 +28,10 @@ temporary = {"atlas-metrics", "atlas-delta", "atlas-repair", "atlas-data", "atla
 for a in artifacts:
     source = a["workflow_run"]["id"]
     name = a["name"]
+    recoverable = re.fullmatch(r"atlas-(?:api-)?delta-v1-([0-9]+)", name)
     remove = (
         (name in {"atlas-state", "atlas-plan", "atlas-api-plan"} and source in merged and source not in keep)
-        or (name in temporary and source in merged)
+        or ((name in temporary or recoverable) and source in merged)
     )
     if remove:
         if os.environ.get("ATLAS_PRUNE_DRY_RUN") == "1":

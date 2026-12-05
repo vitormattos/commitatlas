@@ -47,10 +47,9 @@ CREATE TABLE IF NOT EXISTS rolling (
     issues INTEGER NOT NULL, reviews INTEGER NOT NULL,
     score INTEGER GENERATED ALWAYS AS (pushes+prs+issues+reviews) STORED
 );
-CREATE INDEX IF NOT EXISTS rolling_priority ON rolling(score DESC,actor_id);
-CREATE INDEX IF NOT EXISTS actors_pending_active ON actors(seen_at DESC,id) WHERE metrics_at IS NULL AND failures=0 AND seen_at>'1970-01-01T00:00:00Z';
-CREATE INDEX IF NOT EXISTS actors_pending_id ON actors(id) WHERE metrics_at IS NULL AND failures=0;
-CREATE INDEX IF NOT EXISTS actors_measured_age ON actors(metrics_at,id) WHERE metrics_at IS NOT NULL;
+CREATE INDEX IF NOT EXISTS rolling_priority ON rolling(score DESC);
+CREATE INDEX IF NOT EXISTS actors_pending_active ON actors(seen_at DESC) WHERE metrics_at IS NULL AND failures=0 AND seen_at>'1970-01-01T00:00:00Z';
+CREATE INDEX IF NOT EXISTS actors_measured_age ON actors(metrics_at) WHERE metrics_at IS NOT NULL;
 CREATE TABLE IF NOT EXISTS archive_stats (
     hour TEXT PRIMARY KEY REFERENCES hours(hour) ON DELETE CASCADE,
     raw_lines INTEGER NOT NULL, invalid INTEGER NOT NULL, duplicates INTEGER NOT NULL
@@ -80,7 +79,7 @@ CREATE TABLE IF NOT EXISTS metric_parts (
     commits INTEGER, restricted INTEGER, calendar INTEGER,
     updated_at TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS actors_retry_due ON actors(next_attempt,id) WHERE failures>0;
+CREATE INDEX IF NOT EXISTS actors_retry_due ON actors(next_attempt) WHERE failures>0;
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS suppressed (id INTEGER PRIMARY KEY);
 SQL);
@@ -112,6 +111,39 @@ SQL);
     }
 
     /**
+     * Rowid tables already append their integer primary key to secondary
+     * indexes. Keep the deterministic ascending tie-break without storing
+     * the explicit id a second time. Restore a sparse pending-ID index
+     * only when outstanding accounts are no longer the dense population.
+     */
+    private function compactIndexes():bool
+    {
+        $pdo=$this->pdo;$changed=false;
+        $indexes=[
+            'rolling_priority'=>'CREATE INDEX rolling_priority ON rolling(score DESC)',
+            'actors_pending_active'=>"CREATE INDEX actors_pending_active ON actors(seen_at DESC) WHERE metrics_at IS NULL AND failures=0 AND seen_at>'1970-01-01T00:00:00Z'",
+            'actors_measured_age'=>'CREATE INDEX actors_measured_age ON actors(metrics_at) WHERE metrics_at IS NOT NULL',
+            'actors_retry_due'=>'CREATE INDEX actors_retry_due ON actors(next_attempt) WHERE failures>0',
+        ];
+        foreach($indexes as $name=>$sql){
+            if(count($pdo->query("PRAGMA index_info($name)")->fetchAll())>1){
+                $pdo->exec("DROP INDEX $name");
+                $pdo->exec($sql);
+                $changed=true;
+            }
+        }
+        $density=$pdo->query('SELECT COUNT(*) AS total,COALESCE(SUM(metrics_at IS NULL AND failures=0),0) AS pending FROM actors')->fetch();
+        $total=(int)$density['total'];$pending=(int)$density['pending'];
+        $indexed=(bool)$pdo->query("SELECT 1 FROM sqlite_master WHERE type='index' AND name='actors_pending_id'")->fetchColumn();
+        if($indexed && ($total===0||$pending>0.7*$total)){
+            $pdo->exec('DROP INDEX actors_pending_id');$changed=true;
+        }elseif(!$indexed && $total>=1000 && $pending<0.5*$total){
+            $pdo->exec('CREATE INDEX actors_pending_id ON actors(id) WHERE metrics_at IS NULL AND failures=0');$changed=true;
+        }
+        return $changed;
+    }
+
+    /**
      * Keep only data needed for the current display and incremental refresh.
      * Expire daily rows only after the rolling counters have been adjusted.
      */
@@ -131,6 +163,7 @@ SQL);
             $pdo->exec('DROP TABLE IF EXISTS snapshots');
             $pdo->exec('DROP INDEX IF EXISTS actors_queue');
             $pdo->exec('DROP INDEX IF EXISTS actors_unmeasured_seen');
+            $indexChanged=$this->compactIndexes();
             $pdo->commit();
         }catch(\Throwable $e){
             if($pdo->inTransaction())$pdo->rollBack();
@@ -139,10 +172,14 @@ SQL);
         $pages=(int)$pdo->query('PRAGMA page_count')->fetchColumn();
         $free=(int)$pdo->query('PRAGMA freelist_count')->fetchColumn();
         // Reclaim disk only when meaningful; never rewrite the entire DB each run.
-        $vacuum=$pages>0 && $free>1024 && $free/$pages>0.15;
+        $file=$pdo->query('PRAGMA database_list')->fetch()['file']??'';
+        $bytes=$pages*(int)$pdo->query('PRAGMA page_size')->fetchColumn();
+        $disk=$file!==''?disk_free_space(dirname($file)):false;
+        $vacuum=$pages>0 && $free>1024 && $free/$pages>($indexChanged?0.05:0.15)
+            && $disk!==false && $disk>2*$bytes+1024*1024*1024;
         if($vacuum)$pdo->exec('VACUUM');
         $pdo->exec('PRAGMA optimize');
-        return ['expired_daily_rows'=>$days,'expired_hours'=>$hours,'vacuumed'=>$vacuum,
+        return ['expired_daily_rows'=>$days,'expired_hours'=>$hours,'vacuumed'=>$vacuum,'indexes_changed'=>$indexChanged,
             'db_bytes'=>(int)$pdo->query('PRAGMA page_count')->fetchColumn()*(int)$pdo->query('PRAGMA page_size')->fetchColumn()];
     }
 
