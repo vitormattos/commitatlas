@@ -7,7 +7,7 @@ use RuntimeException;
 
 final class GitHub
 {
-    public function __construct(private readonly Database $db, private readonly Http $http) {}
+    public function __construct(private readonly Database $db, private readonly GitHubApi $http) {}
 
     public function discover(int $pages): int
     {
@@ -56,12 +56,13 @@ final class GitHub
         $pdo = $this->db->pdo;
         $cutoff = gmdate('Y-m-d\TH:i:s\Z', time()-7*86400);
         $condition = 'next_attempt <= ' . time() . ' AND (metrics_at IS NULL OR metrics_at < ' . $pdo->quote($cutoff) . ')';
-        $a = $pdo->query('SELECT id,login,bot,failures FROM actors WHERE ' . $condition .
-            ' ORDER BY seen_at DESC, COALESCE(metrics_at,\'\'), id LIMIT ' . (int) ceil($limit/2))->fetchAll();
-        $b = $pdo->query('SELECT id,login,bot,failures FROM actors WHERE ' . $condition .
-            ' ORDER BY COALESCE(metrics_at,\'\'), id LIMIT ' . $limit)->fetchAll();
+        $select = 'SELECT id,login,bot,failures FROM actors WHERE '.$condition;
+        // Preserve capacity for previously measured accounts, even while discovery outpaces enrichment.
+        $recent = $pdo->query($select.' AND metrics_at IS NULL ORDER BY seen_at DESC,id LIMIT '.(int)ceil($limit*0.4))->fetchAll();
+        $stale = $pdo->query($select.' AND metrics_at IS NOT NULL ORDER BY metrics_at,id LIMIT '.(int)ceil($limit*0.3))->fetchAll();
+        $old = $pdo->query($select." ORDER BY COALESCE(metrics_at,''),id LIMIT ".$limit)->fetchAll();
         $rows = [];
-        foreach (array_merge($a,$b) as $row) {
+        foreach (array_merge($recent,$stale,$old) as $row) {
             $rows[$row['id']] = $row;
             if (count($rows) >= $limit) {
                 break;
@@ -130,6 +131,9 @@ final class GitHub
                 $failed[] = $row;
             }
         }
+        if (isset($data['rateLimit']['remaining']) && $data['rateLimit']['remaining'] < 5) {
+            throw new RuntimeException('GraphQL budget exhausted; checkpoint retained');
+        }
         if ($failed && count($rows) > 1 && time() < $deadline) {
             // Only retry failed aliases, not the successful users or the entire country.
             if (count($failed) === count($rows)) {
@@ -153,9 +157,6 @@ final class GitHub
                 }
                 ++$stats['attempted'];
             }
-        }
-        if (isset($data['rateLimit']['remaining']) && $data['rateLimit']['remaining'] < 5) {
-            throw new RuntimeException('GraphQL budget exhausted; checkpoint retained');
         }
     }
 

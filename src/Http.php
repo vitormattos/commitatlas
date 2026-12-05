@@ -5,7 +5,7 @@ namespace CommitAtlas;
 
 use RuntimeException;
 
-final class Http
+final class Http implements GitHubApi
 {
     public function __construct(private readonly string $token = '') {}
 
