@@ -4,7 +4,7 @@ const number = value => Number(value).toLocaleString();
 const root = new URL('../data/', document.currentScript.src);
 let manifest, sequence=0, rankingRequest;
 const configured = document.querySelector('meta[name="atlas-data-url"]')?.content;
-const dataRoot = configured ? new URL(configured,document.baseURI) : root;
+const dataRoot = configured ? new URL(configured.endsWith('/')?configured:configured+'/',document.baseURI) : root;
 const get = async (path,signal) => {
     const compressed = manifest?.compression === 'gzip' && !['manifest.json','coverage.json'].includes(path);
     const url = new URL(path + (compressed ? '.gz' : ''), dataRoot);

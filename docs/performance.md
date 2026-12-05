@@ -31,7 +31,7 @@ Gzip reduced the payload by 84.9%; it does not change membership or rankings. Th
 3. Use one stable sort per metric; stream simultaneously into global and regional page buffers. Compress independent pages; grow login hash shards as the index grows.
 4. Adapt GraphQL batch size with additive increase/multiplicative decrease, cap batch size, isolate individual failures and avoid concurrent GraphQL requests. Reuse TLS connections. Keep quotas/cooldowns in state.
 5. Use a fair interleaving of recent, high observed activity, older unmeasured and stale accounts. No threshold changes membership.
-6. Run archival and API work in separate jobs against the same pinned checkpoint, merge only disjoint hours, and persist the checkpoint before deployment. Hourly full budgets: up to 36 older GH Archive files and 6 OpenDigger files (25 minutes); up to 50 REST pages and 4,000 GraphQL accounts (30 minutes), bounded by actual server response and rate limits. These are budgets, not measured achieved rates. New users found by the archive are eligible for enrichment the following cycle.
+6. Run archival and API work in separate jobs against the same pinned checkpoint, merge only disjoint hours, and persist the checkpoint before deployment. Hourly full budgets: up to 36 older GH Archive files and 6 OpenDigger files (25 minutes); up to 500 REST pages with a reserved 150-point REST budget and 4,000 GraphQL accounts (30 minutes), bounded by actual server response and rate limits. These are budgets, not measured achieved rates. New users found by the archive are eligible for enrichment the following cycle.
 7. Store per-cycle telemetry in the public manifest (last_collect, last_refresh, export). Separate actual completed work from configured capacity.
 
 ## Bulk bootstrap without replaying all gzip files locally
@@ -42,7 +42,7 @@ The [GH Archive BigQuery public dataset](https://www.gharchive.org/#bigquery) ca
       CAST(actor.id AS INT64) AS id,
       ARRAY_AGG(actor.login ORDER BY created_at DESC LIMIT 1)[OFFSET(0)] AS login,
       FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%SZ', MAX(created_at), 'UTC') AS seen_at
-    FROM githubarchive.day.202612*
+    FROM `githubarchive.day.202612*`
     WHERE _TABLE_SUFFIX BETWEEN '01' AND '04'
       AND actor.id IS NOT NULL AND actor.login IS NOT NULL
     GROUP BY actor.id

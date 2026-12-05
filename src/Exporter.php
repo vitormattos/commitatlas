@@ -66,6 +66,7 @@ final class Exporter
             'archive'=>$pdo->query('SELECT source,COUNT(*) AS hours,SUM(events) AS events,MIN(hour) AS first_hour,MAX(hour) AS last_hour FROM hours WHERE hour>='.$floor.' GROUP BY source ORDER BY source')->fetchAll(),
             'archive_failures'=>(int)$pdo->query('SELECT COUNT(*) FROM archive_failures WHERE hour>='.$floor)->fetchColumn(),
             'archive_target_hours'=>365*24,'metrics'=>self::METRICS,'regions'=>[],
+            'last_discover'=>json_decode($this->db->meta('last_discover','null'),true),
             'last_refresh'=>json_decode($this->db->meta('last_refresh','null'),true),
             'last_collect'=>json_decode($this->db->meta('last_collect','null'),true),
         ];

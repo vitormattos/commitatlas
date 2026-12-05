@@ -120,6 +120,9 @@ try {
     check($import->users($bulk,'bigquery')['rows']===1,'Bulk discovery');
     check($import->users($bulk,'bigquery')['already_imported']===true,'Bulk import idempotence');
     check(Http::retryAt(['retry-after'=>'120'],1000)===1120,'Retry-After respected');
+    check(Http::retryAt(['retry-after'=>'120','x-ratelimit-remaining'=>'0','x-ratelimit-reset'=>'1500'],1000)===1501,'Longest mandatory cooldown respected');
+    check(Country::resolve('Rio de Janeiro — Brazil')==='BR','Dash-separated public location');
+    check(Country::resolve('Paris (France)')==='FR','Parenthesized public location');
     check(Http::retryAt(['x-ratelimit-remaining'=>'0','x-ratelimit-reset'=>'1300'],1000)===1301,'Primary reset respected');
     $limitDb=new Database(':memory:');
     $limitDb->actorStatement()->execute(['id'=>10,'login'=>'limited','bot'=>0,'seen'=>$date,'source'=>'fixture']);

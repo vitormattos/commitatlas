@@ -29,42 +29,58 @@ final class GitHub
 
     public function discover(int $pages, int $seconds = 120): int
     {
-        $total = 0;
+        $total=0;
+        $started=microtime(true);
         $deadline=time()+$seconds;
-        for ($i = 0; $i < $pages && time()<$deadline; ++$i) {
-            $cursor = (int) $this->db->meta('users_since', '0');
-            $users = $this->http->github('users?per_page=100&since=' . $cursor);
-            if ($users === []) {
-                break;
-            }
-            $this->db->pdo->beginTransaction();
-            try {
-                $stmt = $this->db->actorStatement();
-                foreach ($users as $user) {
-                    $id = (int) ($user['id'] ?? 0);
-                    if ($id <= $cursor) {
-                        continue;
+        $resume=(int)$this->db->meta('rest_retry_at','0');
+        if($resume>time())return 0;
+        try{
+            for($i=0;$i<$pages && time()<$deadline;++$i){
+                $cursor=(int)$this->db->meta('users_since','0');
+                $users=$this->http->github('users?per_page=100&since='.$cursor);
+                if($users===[])break;
+                if(!array_is_list($users))throw new RuntimeException('Unexpected public user listing');
+                usort($users,static fn(array $a,array $b):int=>(int)$a['id']<=>(int)$b['id']);
+                $previous=$cursor;
+                $processed=0;
+                $this->db->pdo->beginTransaction();
+                try{
+                    $stmt=$this->db->actorStatement();
+                    foreach($users as $user){
+                        $id=(int)($user['id']??0);
+                        if($id<=$cursor)continue;
+                        $cursor=$id;
+                        if(!in_array($user['type']??'', ['User','Bot'],true))continue;
+                        $login=$user['login']??'';
+                        if(!is_string($login)||!preg_match('/^[A-Za-z0-9_-]+(?:\[bot\])?$/D',$login))continue;
+                        $stmt->execute(['id'=>$id,'login'=>$login,'bot'=>(int)(($user['type']??'')==='Bot'||str_ends_with($login,'[bot]')),
+                            'seen'=>'1970-01-01T00:00:00Z','source'=>'github-users']);
+                        ++$processed;
                     }
-                    $cursor = $id;
-                    // Do not confuse organizations with individual accounts. Bots remain visible.
-                    if (!in_array($user['type'] ?? '', ['User','Bot'], true)) {
-                        continue;
+                    if($cursor<=$previous){
+                        $this->db->pdo->rollBack();
+                        break;
                     }
-                    $stmt->execute(['id'=>$id,'login'=>$user['login'],'bot'=>(int) (($user['type'] ?? '') === 'Bot' || str_ends_with($user['login'],'[bot]')),
-                        'seen'=>'1970-01-01T00:00:00Z','source'=>'github-users']);
-                    ++$total;
+                    $this->db->setMeta('users_since',(string)$cursor);
+                    $this->db->pdo->commit();
+                    $total+=$processed;
+                }catch(\Throwable $e){
+                    if($this->db->pdo->inTransaction())$this->db->pdo->rollBack();
+                    throw $e;
                 }
-                $previous=(int)$this->db->meta('users_since','0');
-                if ($cursor <= $previous) {
-                    $this->db->pdo->rollBack();
-                    break;
+                // Reserve part of the REST budget for account rename/identity fallbacks.
+                if($this->http instanceof Http){
+                    $remaining=$this->http->telemetry()['rate_limits']['rest']['remaining']??-1;
+                    if($remaining>=0 && $remaining<=150)break;
                 }
-                $this->db->setMeta('users_since', (string) $cursor);
-                $this->db->pdo->commit();
-            } catch (\Throwable $e) {
-                $this->db->pdo->rollBack();
-                throw $e;
             }
+            $this->db->setMeta('rest_retry_at','0');
+        }catch(RateLimit $e){
+            $this->db->setMeta('rest_retry_at',(string)$e->retryAt);
+        }finally{
+            $stats=['processed'=>$total,'elapsed_seconds'=>round(microtime(true)-$started,2),'cursor'=>(int)$this->db->meta('users_since','0')];
+            if($this->http instanceof Http)$stats['http']=$this->http->telemetry();
+            $this->db->setMeta('last_discover',json_encode($stats,JSON_THROW_ON_ERROR));
         }
         return $total;
     }
@@ -246,6 +262,7 @@ final class GitHub
     {
         // Resolve renamed accounts by immutable ID, then fetch expensive metrics separately.
         try {
+            if((int)$this->db->meta('rest_retry_at','0')>time())return false;
             $u = $this->http->github('user/' . (int) $row['id']);
             if ((int) ($u['id'] ?? 0) !== (int) $row['id'] || !isset($u['login'])) {
                 return false;
@@ -270,6 +287,10 @@ final class GitHub
             $this->save($row,$u,$counts,$start,$end);
             return true;
         } catch (RateLimit $e) {
+            if($e->resource==='rest'){
+                $this->db->setMeta('rest_retry_at',(string)$e->retryAt);
+                return false;
+            }
             throw $e;
         } catch (\Throwable $e) {
             if (preg_match('/HTTP (401|403|429)/', $e->getMessage())) {

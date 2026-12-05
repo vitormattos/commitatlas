@@ -48,7 +48,7 @@ final class Country
         $s = mb_strtolower(trim($location));
         // Require an exact component, not an arbitrary substring. Conflicting declarations remain unknown.
         $found = [];
-        foreach (preg_split('/[,;\/|]+/u', $s) ?: [] as $part) {
+        foreach (preg_split('~[,;/|()]+|\s+[-\x{2013}\x{2014}]\s+~u', $s) ?: [] as $part) {
             $part = trim($part);
             foreach ($names[$part] ?? [] as $iso) {
                 $found[$iso] = true;

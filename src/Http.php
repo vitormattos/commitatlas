@@ -11,23 +11,25 @@ final class Http implements GitHubApi
     private array $lastHeaders = [];
     private array $telemetry = ['graphql_requests'=>0,'graphql_seconds'=>0.0,'rest_requests'=>0,'rest_seconds'=>0.0];
     private array $blocked = [];
+    private array $limits = [];
     public function __construct(private readonly string $token = '') {}
 
     public function telemetry(): array
     {
-        return $this->telemetry + ['remaining'=>(int)($this->lastHeaders['x-ratelimit-remaining'] ?? -1)];
+        return $this->telemetry + ['remaining'=>(int)($this->lastHeaders['x-ratelimit-remaining'] ?? -1),'rate_limits'=>$this->limits];
     }
 
     public static function retryAt(array $headers, int $now): int
     {
+        $retry=$now+60;
         if (isset($headers['retry-after'])) {
             $value=$headers['retry-after'];
-            return max($now+60,ctype_digit((string)$value)?$now+(int)$value:(strtotime($value)?:0));
+            $retry=max($retry,ctype_digit((string)$value)?$now+(int)$value:(strtotime($value)?:0));
         }
         if (($headers['x-ratelimit-remaining'] ?? null)==='0') {
-            return max($now+60,(int)($headers['x-ratelimit-reset'] ?? 0)+1);
+            $retry=max($retry,(int)($headers['x-ratelimit-reset'] ?? 0)+1);
         }
-        return $now+60;
+        return $retry;
     }
 
     public function request(string $url, ?array $body = null, ?string $file = null): array
@@ -94,7 +96,7 @@ final class Http implements GitHubApi
     {
         $resource = $path === 'graphql' ? 'graphql' : 'rest';
         if (($this->blocked[$resource] ?? 0)>time()) {
-            throw new RateLimit($this->blocked[$resource]);
+            throw new RateLimit($this->blocked[$resource],resource:$resource);
         }
         $start = microtime(true);
         ++$this->telemetry[$resource.'_requests'];
@@ -105,6 +107,11 @@ final class Http implements GitHubApi
         }
         $this->lastHeaders = $response['headers'];
         $headers = $response['headers'];
+        $this->limits[$resource]=[
+            'limit'=>(int)($headers['x-ratelimit-limit']??-1),
+            'remaining'=>(int)($headers['x-ratelimit-remaining']??-1),
+            'reset_at'=>(int)($headers['x-ratelimit-reset']??0),
+        ];
         $decoded = json_decode($response['body'], true);
         $message = strtolower((string)($decoded['message'] ?? ''));
         $errors = $decoded['errors'] ?? [];
@@ -112,10 +119,11 @@ final class Http implements GitHubApi
             $message .= ' '.strtolower((string)($error['message'] ?? ''));
         }
         $limited = $response['status']===429 || str_contains($message,'rate limit')
+            || (in_array($response['status'],[403,503],true) && isset($headers['retry-after']))
             || (($headers['x-ratelimit-remaining'] ?? null)==='0' && $response['status']!==200);
         if ($limited) {
             $this->blocked[$resource] = self::retryAt($headers,time());
-            throw new RateLimit($this->blocked[$resource]);
+            throw new RateLimit($this->blocked[$resource],resource:$resource);
         }
         if ($response['status'] !== 200) {
             throw new RuntimeException('GitHub HTTP ' . $response['status']);
