@@ -95,7 +95,11 @@ try {
         }
     };
     $result=(new GitHub($graphDb,$mock))->refresh(4,20);
-    check($result['updated']===3 && $result['deferred']===1,'Partial GraphQL response, costly alias and failed-user isolation');
+    check($result['updated']===1 && $result['deferred']===3 && count($mock->calls)===1,'Partial results do not recursively block the normal lane');
+    check((int)$graphDb->pdo->query('SELECT commits FROM actors WHERE id=4')->fetchColumn()===50000,'Deferred work retains previous data');
+    $graphDb->pdo->exec('UPDATE actors SET next_attempt=0 WHERE failures>0');
+    $result=(new GitHub($graphDb,$mock))->refresh(4,20);
+    check($result['updated']===2 && $result['deferred']===1 && $result['retry_attempted']===3,'Dedicated retry lane recovers expensive and renamed users');
     $g=$graphDb->pdo->query('SELECT id,login,commits,contributions,status FROM actors ORDER BY id')->fetchAll();
     check($g[0]['commits']===10000 && $g[1]['commits']===20000 && $g[2]['login']==='new-login','Retry by immutable ID and split contribution fields');
     check($g[2]['contributions']===30090 && $g[3]['commits']===50000 && $g[3]['status']==='retry','Restricted aggregate and retention of stale metrics');

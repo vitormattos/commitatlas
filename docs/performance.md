@@ -29,10 +29,14 @@ Gzip reduced the payload by 84.9%; it does not change membership or rankings. Th
 1. Use a bounded disk-backed staging table for unique event identities, then grouped SQL upserts. Avoid a PHP hash table for an entire high-volume hour.
 2. Maintain a rolling aggregate per account incrementally; subtract expired dates from the materialized totals without deleting historical daily rows.
 3. Use one stable sort per metric; stream simultaneously into global and regional page buffers. Compress independent pages; grow login hash shards as the index grows.
-4. Adapt GraphQL batch size with additive increase/multiplicative decrease, cap batch size, isolate individual failures and avoid concurrent GraphQL requests. Reuse TLS connections. Keep quotas/cooldowns in state.
+4. Adapt GraphQL batch size with additive increase/multiplicative decrease, cap batch size, and avoid concurrent GraphQL requests. Reuse TLS connections. Keep quotas/cooldowns in state. Newly failed aliases enter a separate retry lane. When both lanes have eligible work, reserve roughly 20% of the cycle's time and account budget for retries, with ID-based rename recovery and split-field fallback. Partial successes are committed without recursively blocking new batches.
 5. Use a fair interleaving of recent, high observed activity, older unmeasured and stale accounts. No threshold changes membership.
 6. Run archival and API work in separate jobs against the same pinned checkpoint, merge only disjoint hours, and persist the checkpoint before deployment. Hourly full budgets: up to 36 older GH Archive files and 6 OpenDigger files (25 minutes); up to 500 REST pages with a reserved 150-point REST budget and 4,000 GraphQL accounts (30 minutes), bounded by actual server response and rate limits. These are budgets, not measured achieved rates. New users found by the archive are eligible for enrichment the following cycle.
 7. Store per-cycle telemetry in the public manifest (last_collect, last_refresh, export). Separate actual completed work from configured capacity.
+
+## Production validation and remaining bottleneck
+
+The first parallel production run (47546394640) processed five archive files (979,438 valid events) in 53.16 seconds and published 244,281 accounts. GraphQL enriched only 62 accounts in 182.68 seconds: recursive fallback consumed most of the query budget. The separate retry lane was introduced in response to that measured regression. Regression tests cover partial response isolation, deferred recovery, stale data retention and cooldown. This is not a measured throughput improvement until subsequent live runs confirm it.
 
 ## Bulk bootstrap without replaying all gzip files locally
 
