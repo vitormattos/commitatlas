@@ -1,0 +1,22 @@
+{
+    "name": "vitormattos/commitatlas",
+    "description": "Open, auditable GitHub activity rankings without follower or activity ceilings",
+    "type": "project",
+    "license": "AGPL-3.0-or-later",
+    "require": {
+        "php": "^8.4",
+        "ext-curl": "*",
+        "ext-pdo": "*",
+        "ext-pdo_sqlite": "*",
+        "ext-zlib": "*",
+        "tightenco/jigsaw": "^1.8.8",
+        "symfony/intl": "^7.4"
+    },
+    "autoload": {"psr-4": {"CommitAtlas\\": "src/"}},
+    "scripts": {
+        "test": "php tests/run.php",
+        "lint": "find src bin tests -name '*.php' -print0 | xargs -0 -n1 php -l",
+        "build": "php vendor/bin/jigsaw build production"
+    },
+    "config": {"sort-packages": true, "platform": {"php": "8.4.0"}}
+}

@@ -1,0 +1,5 @@
+/vendor/
+/build_*/
+/state/*
+!/state/.gitkeep
+/.env

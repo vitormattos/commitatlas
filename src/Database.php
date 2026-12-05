@@ -1,0 +1,100 @@
+<?php
+declare(strict_types=1);
+
+namespace CommitAtlas;
+
+use PDO;
+use RuntimeException;
+
+final class Database
+{
+    public readonly PDO $pdo;
+
+    public function __construct(string $file)
+    {
+        if ($file !== ':memory:' && !is_dir(dirname($file))) {
+            mkdir(dirname($file), 0775, true);
+        }
+        $this->pdo = new PDO('sqlite:' . $file, null, null, [
+            PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+            PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+        ]);
+        $this->pdo->exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
+        $this->pdo->exec(<<<'SQL'
+CREATE TABLE IF NOT EXISTS actors (
+    id INTEGER PRIMARY KEY, login TEXT NOT NULL, country TEXT NOT NULL DEFAULT 'ZZ',
+    bot INTEGER NOT NULL DEFAULT 0, seen_at TEXT NOT NULL, discovery TEXT NOT NULL,
+    profile_at TEXT, metrics_at TEXT, next_attempt INTEGER NOT NULL DEFAULT 0,
+    failures INTEGER NOT NULL DEFAULT 0, commits INTEGER, contributions INTEGER,
+    all_contributions INTEGER, status TEXT NOT NULL DEFAULT 'pending',
+    window_start TEXT, window_end TEXT
+);
+CREATE INDEX IF NOT EXISTS actors_queue ON actors(next_attempt, metrics_at, seen_at);
+CREATE TABLE IF NOT EXISTS daily (
+    actor_id INTEGER NOT NULL REFERENCES actors(id) ON DELETE CASCADE,
+    day TEXT NOT NULL, events INTEGER NOT NULL, pushes INTEGER NOT NULL,
+    prs INTEGER NOT NULL, issues INTEGER NOT NULL, reviews INTEGER NOT NULL,
+    PRIMARY KEY(actor_id, day)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS daily_day ON daily(day);
+CREATE TABLE IF NOT EXISTS hours (
+    hour TEXT PRIMARY KEY, source TEXT NOT NULL, events INTEGER NOT NULL,
+    bytes INTEGER NOT NULL, sha256 TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS snapshots (
+    actor_id INTEGER NOT NULL REFERENCES actors(id) ON DELETE CASCADE,
+    day TEXT NOT NULL, commits INTEGER NOT NULL, contributions INTEGER NOT NULL,
+    all_contributions INTEGER NOT NULL, window_start TEXT NOT NULL, window_end TEXT NOT NULL,
+    PRIMARY KEY(actor_id, day)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS suppressed (id INTEGER PRIMARY KEY);
+SQL);
+    }
+
+    public function meta(string $key, string $default = ''): string
+    {
+        $s = $this->pdo->prepare('SELECT value FROM meta WHERE key=?');
+        $s->execute([$key]);
+        $value = $s->fetchColumn();
+        return $value === false ? $default : (string) $value;
+    }
+
+    public function setMeta(string $key, string $value): void
+    {
+        $s = $this->pdo->prepare('INSERT INTO meta VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value');
+        $s->execute([$key, $value]);
+    }
+
+    public function suppress(array $ids): void
+    {
+        $this->pdo->beginTransaction();
+        try {
+            $insert = $this->pdo->prepare('INSERT OR IGNORE INTO suppressed VALUES (?)');
+            $delete = $this->pdo->prepare('DELETE FROM actors WHERE id=?');
+            foreach ($ids as $id) {
+                if (!is_int($id) || $id <= 0) {
+                    throw new RuntimeException('Opt-out IDs must be positive integers');
+                }
+                $insert->execute([$id]);
+                $delete->execute([$id]);
+            }
+            $this->pdo->commit();
+        } catch (\Throwable $e) {
+            $this->pdo->rollBack();
+            throw $e;
+        }
+    }
+
+    public function actorStatement(): \PDOStatement
+    {
+        return $this->pdo->prepare(<<<'SQL'
+INSERT INTO actors(id,login,bot,seen_at,discovery)
+SELECT :id,:login,:bot,:seen,:source WHERE NOT EXISTS (SELECT 1 FROM suppressed WHERE id=:id)
+ON CONFLICT(id) DO UPDATE SET
+    login=CASE WHEN actors.profile_at IS NULL AND excluded.seen_at >= actors.seen_at THEN excluded.login ELSE actors.login END,
+    seen_at=MAX(actors.seen_at,excluded.seen_at),
+    bot=MAX(actors.bot,excluded.bot)
+SQL);
+    }
+}
