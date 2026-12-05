@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
 require dirname(__DIR__).'/vendor/autoload.php';
-use CommitAtlas\{Archive,Country,Database,Exporter,GitHub,GitHubApi,Http};
+use CommitAtlas\{Archive,BulkImport,Country,Database,Delta,Exporter,GitHub,GitHubApi,Http};
 function check(bool $value,string $message):void { if(!$value)throw new RuntimeException($message); }
 $db=new Database(':memory:');
 $archive=new Archive($db,new Http());
@@ -39,7 +39,14 @@ try {
     check($m['accounts']===260,'No fixed top N');
     check($m['regions']['world']['metrics']['events']['pages']===2,'Pagination beyond 200');
     check($m['metrics_known']===2,'Unknown counts are not zero');
-    $r=json_decode(file_get_contents($dir.'/public/rank/world/commits/1.json'),true);
+    check($m['schema']===2 && $m['compression']==='gzip','Compressed schema');
+    check($m['regions']['BR']['metrics']['commits']['count']===2,'Global and regional ranks agree');
+    check((int)$db->pdo->query('SELECT SUM(events) FROM rolling')->fetchColumn()===2,'Rolling counter agrees with archive');
+    $db->syncRolling(gmdate('Y-m-d',time()+86400));
+    check((int)$db->pdo->query('SELECT COUNT(*) FROM rolling')->fetchColumn()===0,'Expired events removed from rolling totals');
+    check((int)$db->pdo->query('SELECT SUM(events) FROM daily')->fetchColumn()===2,'Daily history retained');
+    $db->syncRolling();
+    $r=json_decode(gzdecode(file_get_contents($dir.'/public/rank/world/commits/1.json.gz')),true);
     check($r[0][2]===50000 && $r[1][2]===0,'No activity ceiling; known zero retained');
     check(Country::resolve('Rio de Janeiro, Brazil')==='BR','Brazil location');
     check(Country::resolve('Glasgow, Scotland')==='GB','UK location');
@@ -93,6 +100,41 @@ try {
     check($g[0]['commits']===10000 && $g[1]['commits']===20000 && $g[2]['login']==='new-login','Retry by immutable ID and split contribution fields');
     check($g[2]['contributions']===30090 && $g[3]['commits']===50000 && $g[3]['status']==='retry','Restricted aggregate and retention of stale metrics');
     check((int)$graphDb->pdo->query('SELECT COUNT(*) FROM snapshots')->fetchColumn()===3,'Only successful GraphQL samples produce snapshots');
+    $mergeBase=new Database(':memory:');
+    $mergeBase->actorStatement()->execute(['id'=>1,'login'=>'old','bot'=>0,'seen'=>'1970-01-01T00:00:00Z','source'=>'fixture']);
+    $mergeBase->pdo->exec("UPDATE actors SET commits=123,metrics_at='2026-01-01' WHERE id=1");
+    $mergeBase->suppress([2]);
+    $deltaPath=$dir.'/delta.sqlite';
+    $delta=Delta::create($mergeBase,$deltaPath,[$hour]);
+    (new Archive($delta,new Http()))->ingest($hour,'fixture',$file);
+    unset($delta);
+    $merged=Delta::merge($mergeBase,$deltaPath);
+    check($merged['merged_hours']===1 && $merged['accounts']===1,'Disjoint delta merge and suppression');
+    check((int)$mergeBase->pdo->query('SELECT commits FROM actors WHERE id=1')->fetchColumn()===123,'Archive merge preserves GitHub counts');
+    check((int)$mergeBase->pdo->query('SELECT SUM(events) FROM rolling')->fetchColumn()===1,'Delta rolling counts');
+    try{Delta::merge($mergeBase,$deltaPath);throw new LogicException('Duplicate delta accepted');}catch(RuntimeException){}
+    check((int)$mergeBase->pdo->query('SELECT SUM(events) FROM rolling')->fetchColumn()===1,'Duplicate delta cannot alter totals');
+    $bulk=$dir.'/bulk.jsonl';
+    file_put_contents($bulk,json_encode(['id'=>42,'login'=>'bulk-user','seen_at'=>'2026-01-01T00:00:00Z'])."\n");
+    $import=new BulkImport($mergeBase);
+    check($import->users($bulk,'bigquery')['rows']===1,'Bulk discovery');
+    check($import->users($bulk,'bigquery')['already_imported']===true,'Bulk import idempotence');
+    check(Http::retryAt(['retry-after'=>'120'],1000)===1120,'Retry-After respected');
+    check(Http::retryAt(['x-ratelimit-remaining'=>'0','x-ratelimit-reset'=>'1300'],1000)===1301,'Primary reset respected');
+    $limitDb=new Database(':memory:');
+    $limitDb->actorStatement()->execute(['id'=>10,'login'=>'limited','bot'=>0,'seen'=>$date,'source'=>'fixture']);
+    $limited=new class implements GitHubApi {
+        public int $calls=0;
+        public function github(string $path,?array $body=null):array{
+            ++$this->calls;
+            throw new CommitAtlas\RateLimit(time()+300);
+        }
+    };
+    $client=new GitHub($limitDb,$limited);
+    $client->refresh(10,10);
+    $client->refresh(10,10);
+    check($limited->calls===1,'Persisted cooldown prevents repeat request');
+    check($limitDb->pdo->query('SELECT status FROM actors WHERE id=10')->fetchColumn()==='pending','Global rate limit does not penalize account');
     echo "All collector, coverage, ranking, pagination, privacy and GraphQL resilience tests passed.\n";
 
 } finally {

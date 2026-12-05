@@ -7,7 +7,28 @@ use RuntimeException;
 
 final class Http implements GitHubApi
 {
+    private ?\CurlHandle $githubHandle = null;
+    private array $lastHeaders = [];
+    private array $telemetry = ['graphql_requests'=>0,'graphql_seconds'=>0.0,'rest_requests'=>0,'rest_seconds'=>0.0];
+    private array $blocked = [];
     public function __construct(private readonly string $token = '') {}
+
+    public function telemetry(): array
+    {
+        return $this->telemetry + ['remaining'=>(int)($this->lastHeaders['x-ratelimit-remaining'] ?? -1)];
+    }
+
+    public static function retryAt(array $headers, int $now): int
+    {
+        if (isset($headers['retry-after'])) {
+            $value=$headers['retry-after'];
+            return max($now+60,ctype_digit((string)$value)?$now+(int)$value:(strtotime($value)?:0));
+        }
+        if (($headers['x-ratelimit-remaining'] ?? null)==='0') {
+            return max($now+60,(int)($headers['x-ratelimit-reset'] ?? 0)+1);
+        }
+        return $now+60;
+    }
 
     public function request(string $url, ?array $body = null, ?string $file = null): array
     {
@@ -22,11 +43,15 @@ final class Http implements GitHubApi
             throw new RuntimeException('Cannot open download');
         }
         $responseHeaders = [];
-        $ch = curl_init($url);
+        // Retain the connection and TLS session across serial API queries.
+        $ch = $github ? ($this->githubHandle ??= curl_init()) : curl_init();
+        curl_reset($ch);
+        curl_setopt($ch, CURLOPT_URL, $url);
         curl_setopt_array($ch, [
             CURLOPT_HTTPHEADER => $headers,
             CURLOPT_CONNECTTIMEOUT => 10,
-            CURLOPT_TIMEOUT => $file === null ? 45 : 120,
+            CURLOPT_TIMEOUT => $file === null ? 30 : 300,
+            CURLOPT_ENCODING => '',
             CURLOPT_FOLLOWLOCATION => !$github,
             CURLOPT_MAXREDIRS => 3,
             CURLOPT_PROTOCOLS => CURLPROTO_HTTPS,
@@ -56,7 +81,9 @@ final class Http implements GitHubApi
             $code = curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
             return ['status'=>$code, 'headers'=>$responseHeaders, 'body'=>$out === null ? $raw : null];
         } finally {
-            curl_close($ch);
+            if (!$github) {
+                curl_close($ch);
+            }
             if (is_resource($out)) {
                 fclose($out);
             }
@@ -65,10 +92,40 @@ final class Http implements GitHubApi
 
     public function github(string $path, ?array $body = null): array
     {
-        $response = $this->request('https://api.github.com/' . ltrim($path, '/'), $body);
+        $resource = $path === 'graphql' ? 'graphql' : 'rest';
+        if (($this->blocked[$resource] ?? 0)>time()) {
+            throw new RateLimit($this->blocked[$resource]);
+        }
+        $start = microtime(true);
+        ++$this->telemetry[$resource.'_requests'];
+        try {
+            $response = $this->request('https://api.github.com/' . ltrim($path, '/'), $body);
+        } finally {
+            $this->telemetry[$resource.'_seconds'] += microtime(true)-$start;
+        }
+        $this->lastHeaders = $response['headers'];
+        $headers = $response['headers'];
+        $decoded = json_decode($response['body'], true);
+        $message = strtolower((string)($decoded['message'] ?? ''));
+        $errors = $decoded['errors'] ?? [];
+        foreach ($errors as $error) {
+            $message .= ' '.strtolower((string)($error['message'] ?? ''));
+        }
+        $limited = $response['status']===429 || str_contains($message,'rate limit')
+            || (($headers['x-ratelimit-remaining'] ?? null)==='0' && $response['status']!==200);
+        if ($limited) {
+            $this->blocked[$resource] = self::retryAt($headers,time());
+            throw new RateLimit($this->blocked[$resource]);
+        }
         if ($response['status'] !== 200) {
             throw new RuntimeException('GitHub HTTP ' . $response['status']);
         }
-        return json_decode($response['body'], true, 512, JSON_THROW_ON_ERROR);
+        if (!is_array($decoded)) {
+            throw new RuntimeException('GitHub returned invalid JSON');
+        }
+        if (($headers['x-ratelimit-remaining'] ?? null)==='0') {
+            $this->blocked[$resource] = self::retryAt($headers,time());
+        }
+        return $decoded;
     }
 }

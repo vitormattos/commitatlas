@@ -7,12 +7,31 @@ use RuntimeException;
 
 final class GitHub
 {
+    private int $batchSize = 12;
+    private int $batchMaximum = 32;
+    private int $queries = 0;
+    private float $querySeconds = 0.0;
+    private int $splitQueries = 0;
+    private int $consecutiveFailures = 0;
+
     public function __construct(private readonly Database $db, private readonly GitHubApi $http) {}
 
-    public function discover(int $pages): int
+    private function query(array $fields): array
+    {
+        ++$this->queries;
+        $start=microtime(true);
+        try {
+            return $this->http->github('graphql',['query'=>'query{rateLimit{remaining resetAt} '.implode(' ',$fields).'}']);
+        } finally {
+            $this->querySeconds+=microtime(true)-$start;
+        }
+    }
+
+    public function discover(int $pages, int $seconds = 120): int
     {
         $total = 0;
-        for ($i = 0; $i < $pages; ++$i) {
+        $deadline=time()+$seconds;
+        for ($i = 0; $i < $pages && time()<$deadline; ++$i) {
             $cursor = (int) $this->db->meta('users_since', '0');
             $users = $this->http->github('users?per_page=100&since=' . $cursor);
             if ($users === []) {
@@ -35,6 +54,11 @@ final class GitHub
                         'seen'=>'1970-01-01T00:00:00Z','source'=>'github-users']);
                     ++$total;
                 }
+                $previous=(int)$this->db->meta('users_since','0');
+                if ($cursor <= $previous) {
+                    $this->db->pdo->rollBack();
+                    break;
+                }
                 $this->db->setMeta('users_since', (string) $cursor);
                 $this->db->pdo->commit();
             } catch (\Throwable $e) {
@@ -53,30 +77,70 @@ final class GitHub
         if ($limit === 0) {
             return ['attempted'=>0,'updated'=>0,'deferred'=>0];
         }
+        $stats = ['attempted'=>0,'updated'=>0,'deferred'=>0];
+        $resume=(int)$this->db->meta('graphql_retry_at','0');
+        if($resume>time()){
+            return $stats+['retry_at'=>gmdate('c',$resume),'reason'=>'rate-limit cooldown'];
+        }
+        $this->db->syncRolling();
         $pdo = $this->db->pdo;
         $cutoff = gmdate('Y-m-d\TH:i:s\Z', time()-7*86400);
         $condition = 'next_attempt <= ' . time() . ' AND (metrics_at IS NULL OR metrics_at < ' . $pdo->quote($cutoff) . ')';
         $select = 'SELECT id,login,bot,failures FROM actors WHERE '.$condition;
-        // Preserve capacity for previously measured accounts, even while discovery outpaces enrichment.
-        $recent = $pdo->query($select.' AND metrics_at IS NULL ORDER BY seen_at DESC,id LIMIT '.(int)ceil($limit*0.4))->fetchAll();
-        $stale = $pdo->query($select.' AND metrics_at IS NOT NULL ORDER BY metrics_at,id LIMIT '.(int)ceil($limit*0.3))->fetchAll();
+        $recent = $pdo->query($select.' AND metrics_at IS NULL AND seen_at > '.$pdo->quote(gmdate('Y-m-d',time()-7*86400)).' ORDER BY seen_at DESC,id LIMIT '.(int)ceil($limit*0.25))->fetchAll();
+        $active = $pdo->query('SELECT a.id,a.login,a.bot,a.failures FROM rolling r JOIN actors a ON a.id=r.actor_id WHERE a.next_attempt <= '.time().' AND a.metrics_at IS NULL ORDER BY r.score DESC,r.actor_id LIMIT '.(int)ceil($limit*0.30))->fetchAll();
+        $stale = $pdo->query($select.' AND metrics_at IS NOT NULL ORDER BY metrics_at,id LIMIT '.(int)ceil($limit*0.20))->fetchAll();
         $old = $pdo->query($select." ORDER BY COALESCE(metrics_at,''),id LIMIT ".$limit)->fetchAll();
-        $rows = [];
-        foreach (array_merge($recent,$stale,$old) as $row) {
-            $rows[$row['id']] = $row;
-            if (count($rows) >= $limit) {
-                break;
+        // Round-robin, not concatenation: even a short cycle services every nonempty tier.
+        $rows=[];
+        $queues=[$recent,$active,$stale,$old];
+        $offsets=[0,0,0,0];
+        while(count($rows)<$limit){
+            $progress=false;
+            foreach($queues as $i=>$queue){
+                while(isset($queue[$offsets[$i]])){
+                    $row=$queue[$offsets[$i]++];
+                    if(!isset($rows[$row['id']])){
+                        $rows[$row['id']]=$row;
+                        $progress=true;
+                        break;
+                    }
+                }
+                if(count($rows)>=$limit)break;
             }
+            if(!$progress)break;
         }
         $end = new \DateTimeImmutable('today UTC');
         $start = $end->modify('-365 days')->format('Y-m-d\TH:i:s\Z');
         $end = $end->modify('-1 second')->format('Y-m-d\TH:i:s\Z');
-        $stats = ['attempted'=>0,'updated'=>0,'deferred'=>0];
-        foreach (array_chunk($rows, 12) as $batch) {
-            if (time() >= $deadline) {
-                break;
+        $this->batchSize=max(4,min($this->batchMaximum,(int)$this->db->meta('graphql_batch','12')));
+        $this->queries=0;$this->querySeconds=0;$this->splitQueries=0;$this->consecutiveFailures=0;
+        $started=microtime(true);
+        $rows=array_values($rows);
+        try{
+            for($offset=0;$offset<count($rows) && time()<$deadline;){
+                $batch=array_slice($rows,$offset,$this->batchSize);
+                $offset+=count($batch);
+                $before=$this->splitQueries;
+                $t=microtime(true);
+                $this->batch($batch,$start,$end,$stats,$deadline);
+                $elapsed=microtime(true)-$t;
+                // AIMD: increase on fast clean responses; halve on expensive or partial responses.
+                if($this->splitQueries>$before || $elapsed>8.0){
+                    $this->batchSize=max(4,intdiv($this->batchSize,2));
+                }elseif($elapsed<4.0 && count($batch)===$this->batchSize){
+                    $this->batchSize=min($this->batchMaximum,$this->batchSize+2);
+                }
             }
-            $this->batch($batch, $start, $end, $stats, $deadline);
+            $this->db->setMeta('graphql_retry_at','0');
+        }catch(RateLimit $e){
+            $this->db->setMeta('graphql_retry_at',(string)$e->retryAt);
+            $stats['retry_at']=gmdate('c',$e->retryAt);
+        }finally{
+            $this->db->setMeta('graphql_batch',(string)$this->batchSize);
+            $stats+=['elapsed_seconds'=>round(microtime(true)-$started,2),'graphql_requests'=>$this->queries,'graphql_seconds'=>round($this->querySeconds,2),'split_queries'=>$this->splitQueries,'next_batch'=>$this->batchSize];
+            if($this->http instanceof Http)$stats['http']=$this->http->telemetry();
+            $this->db->setMeta('last_refresh',json_encode($stats,JSON_THROW_ON_ERROR));
         }
         return $stats;
     }
@@ -93,13 +157,20 @@ final class GitHub
             $fields[] = 'u'.$id.':user(login:'.$login.'){databaseId login location contributionsCollection(from:"'.$start.'",to:"'.$end.'"){totalCommitContributions restrictedContributionsCount contributionCalendar{totalContributions}}}';
         }
         try {
-            $result = $this->http->github('graphql', ['query'=>'query{rateLimit{remaining resetAt} '.implode(' ', $fields).'}']);
+            $result = $this->query($fields);
+            $this->consecutiveFailures=0;
+        } catch (RateLimit $e) {
+            throw $e;
         } catch (RuntimeException $e) {
             // Authentication, rate limits and outages are global errors; keep all prior data.
             if (preg_match('/HTTP (401|403|429)/', $e->getMessage())) {
                 throw $e;
             }
+            if (++$this->consecutiveFailures >= 4) {
+                throw new RuntimeException('GitHub repeatedly failed; retained successful samples',0,$e);
+            }
             if (count($rows) > 1 && time() < $deadline) {
+                ++$this->splitQueries;
                 $mid = intdiv(count($rows),2);
                 $this->batch(array_slice($rows,0,$mid),$start,$end,$stats,$deadline);
                 $this->batch(array_slice($rows,$mid),$start,$end,$stats,$deadline);
@@ -114,7 +185,8 @@ final class GitHub
         }
         foreach ($result['errors'] ?? [] as $error) {
             if (in_array($error['type'] ?? '', ['RATE_LIMITED','FORBIDDEN'], true) && empty($error['path'])) {
-                throw new RuntimeException('GraphQL global limit or permission error');
+                if ($error['type']==='RATE_LIMITED')throw new RateLimit(time()+60);
+                throw new RuntimeException('GraphQL global permission error');
             }
         }
         $data = $result['data'] ?? [];
@@ -132,9 +204,10 @@ final class GitHub
             }
         }
         if (isset($data['rateLimit']['remaining']) && $data['rateLimit']['remaining'] < 5) {
-            throw new RuntimeException('GraphQL budget exhausted; checkpoint retained');
+            throw new RateLimit(max(time()+60,(int)strtotime($data['rateLimit']['resetAt']??'')+1));
         }
         if ($failed && count($rows) > 1 && time() < $deadline) {
+            ++$this->splitQueries;
             // Only retry failed aliases, not the successful users or the entire country.
             if (count($failed) === count($rows)) {
                 $mid = intdiv(count($failed), 2);
@@ -165,6 +238,7 @@ final class GitHub
         return is_array($c) && is_int($c['totalCommitContributions'] ?? null)
             && is_int($c['restrictedContributionsCount'] ?? null)
             && is_int($c['contributionCalendar']['totalContributions'] ?? null)
+            && $c['totalCommitContributions'] >= 0 && $c['restrictedContributionsCount'] >= 0
             && $c['restrictedContributionsCount'] <= $c['contributionCalendar']['totalContributions'];
     }
 
@@ -195,6 +269,8 @@ final class GitHub
             }
             $this->save($row,$u,$counts,$start,$end);
             return true;
+        } catch (RateLimit $e) {
+            throw $e;
         } catch (\Throwable $e) {
             if (preg_match('/HTTP (401|403|429)/', $e->getMessage())) {
                 throw $e;

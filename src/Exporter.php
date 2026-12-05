@@ -17,71 +17,92 @@ final class Exporter
         'issues'=>'Observed issues opened',
         'reviews'=>'Observed PR reviews submitted',
     ];
+    private int $files=0;
+    private int $bytes=0;
 
-    public function __construct(private readonly Database $db) {}
+    public function __construct(private readonly Database $db,private readonly bool $compress=true) {}
 
-    private function json(string $file, array $data): void
+    private function json(string $file,array $data,bool $compress=true): void
     {
-        if (!is_dir(dirname($file))) {
-            mkdir(dirname($file),0775,true);
+        $payload=json_encode($data,JSON_THROW_ON_ERROR|JSON_UNESCAPED_SLASHES|JSON_UNESCAPED_UNICODE);
+        if($compress && $this->compress){
+            $file.='.gz';
+            $payload=gzencode($payload,3);
+            if($payload===false)throw new RuntimeException('Compression failed');
         }
-        if (file_put_contents($file,json_encode($data,JSON_THROW_ON_ERROR|JSON_UNESCAPED_SLASHES|JSON_UNESCAPED_UNICODE)) === false) {
-            throw new RuntimeException('Export write failed');
+        if(!is_dir(dirname($file)) && !mkdir(dirname($file),0775,true) && !is_dir(dirname($file))){
+            throw new RuntimeException('Cannot create export directory');
         }
+        $written=file_put_contents($file,$payload);
+        if($written!==strlen($payload))throw new RuntimeException('Export write failed');
+        ++$this->files;
+        $this->bytes+=$written;
     }
 
     public function write(string $dir): array
     {
-        if (file_exists($dir)) {
-            throw new RuntimeException('Export directory must not exist: '.$dir);
-        }
-        mkdir($dir,0775,true);
+        if(file_exists($dir))throw new RuntimeException('Export directory must not exist: '.$dir);
+        if(!mkdir($dir,0775,true))throw new RuntimeException('Cannot create export directory');
+        $this->files=0;$this->bytes=0;
+        $started=microtime(true);
         $pdo=$this->db->pdo;
-        $start=gmdate('Y-m-d',time()-365*86400);
+        $this->db->syncRolling();
+        $start=$this->db->meta('rolling_start');
         $pdo->exec('DROP TABLE IF EXISTS temp.ranking');
         $pdo->exec('CREATE TEMP TABLE ranking AS SELECT a.id,a.login,a.country,a.bot,a.metrics_at,a.window_start,a.window_end,a.status,a.commits,a.contributions,a.all_contributions,
             COALESCE(d.events,0) AS events,COALESCE(d.pushes,0) AS pushes,COALESCE(d.prs,0) AS prs,COALESCE(d.issues,0) AS issues,COALESCE(d.reviews,0) AS reviews
-            FROM actors a LEFT JOIN (SELECT actor_id,SUM(events) events,SUM(pushes) pushes,SUM(prs) prs,SUM(issues) issues,SUM(reviews) reviews FROM daily WHERE day >= '.$pdo->quote($start).' GROUP BY actor_id) d ON d.actor_id=a.id');
-        $pdo->exec('CREATE INDEX temp.ranking_country ON ranking(country)');
+            FROM actors a LEFT JOIN rolling d ON d.actor_id=a.id');
+        $accounts=(int)$pdo->query('SELECT COUNT(*) FROM ranking')->fetchColumn();
+        $prefix=$accounts<500000?2:($accounts<8000000?3:4);
+        $floor=$pdo->quote($start.'T00:00:00Z');
         $manifest=[
-            'schema'=>1,'generated_at'=>gmdate('Y-m-d\TH:i:s\Z'),'page_size'=>self::PAGE_SIZE,
-            'window_start'=>$start,'accounts'=>(int)$pdo->query('SELECT COUNT(*) FROM ranking')->fetchColumn(),
+            'schema'=>2,'compression'=>$this->compress?'gzip':'none','profile_prefix'=>$prefix,
+            'generated_at'=>gmdate('Y-m-d\TH:i:s\Z'),'page_size'=>self::PAGE_SIZE,
+            'window_start'=>$start,'accounts'=>$accounts,
             'metrics_known'=>(int)$pdo->query('SELECT COUNT(commits) FROM ranking')->fetchColumn(),
+            'metrics_fresh'=>(int)$pdo->query('SELECT COUNT(*) FROM ranking WHERE metrics_at>='.$pdo->quote(gmdate('Y-m-d\TH:i:s\Z',time()-7*86400)))->fetchColumn(),
             'profiles_checked'=>(int)$pdo->query('SELECT COUNT(profile_at) FROM actors')->fetchColumn(),
             'rest_cursor'=>(int)$this->db->meta('users_since','0'),
-            'archive'=>$pdo->query('SELECT source,COUNT(*) AS hours,SUM(events) AS events,MIN(hour) AS first_hour,MAX(hour) AS last_hour FROM hours GROUP BY source ORDER BY source')->fetchAll(),
+            'archive'=>$pdo->query('SELECT source,COUNT(*) AS hours,SUM(events) AS events,MIN(hour) AS first_hour,MAX(hour) AS last_hour FROM hours WHERE hour>='.$floor.' GROUP BY source ORDER BY source')->fetchAll(),
+            'archive_failures'=>(int)$pdo->query('SELECT COUNT(*) FROM archive_failures WHERE hour>='.$floor)->fetchColumn(),
             'archive_target_hours'=>365*24,'metrics'=>self::METRICS,'regions'=>[],
+            'last_refresh'=>json_decode($this->db->meta('last_refresh','null'),true),
+            'last_collect'=>json_decode($this->db->meta('last_collect','null'),true),
         ];
         $regions=['world'=>'Worldwide (discovered accounts)'];
-        foreach ($pdo->query('SELECT DISTINCT country FROM ranking ORDER BY country') as $row) {
+        foreach($pdo->query('SELECT DISTINCT country FROM ranking ORDER BY country') as $row){
             $code=$row['country'];
-            $regions[$code]=$code === 'ZZ' ? 'Unknown / unresolved location' : Country::name($code);
+            $regions[$code]=$code==='ZZ'?'Unknown / unresolved location':Country::name($code);
         }
-        foreach ($regions as $region=>$label) {
-            $where=$region==='world' ? '1=1' : 'country='.$pdo->quote($region);
-            $manifest['regions'][$region]=['name'=>$label,'metrics'=>[]];
-            foreach (self::METRICS as $metric=>$name) {
-                $stmt=$pdo->query("SELECT login,country,$metric AS value,bot,metrics_at,status FROM ranking WHERE $where AND $metric IS NOT NULL ORDER BY $metric DESC,login COLLATE NOCASE,id");
-                $page=[];$pageNo=0;$count=0;
-                while ($row=$stmt->fetch()) {
-                    ++$count;
-                    $page[]=[(string)$row['login'],$row['country'],(int)$row['value'],(bool)$row['bot'],$row['metrics_at'],$row['status']];
-                    if (count($page)===self::PAGE_SIZE) {
-                        $this->json("$dir/rank/$region/$metric/".(++$pageNo).'.json',$page);
-                        $page=[];
+        foreach($regions as $region=>$label)$manifest['regions'][$region]=['name'=>$label,'metrics'=>[]];
+
+        // Sort once per metric, not once per region. Regional streams inherit global order.
+        foreach(self::METRICS as $metric=>$name){
+            $buffers=[];$pages=[];$counts=[];
+            foreach($regions as $region=>$label){$buffers[$region]=[];$pages[$region]=0;$counts[$region]=0;}
+            $stmt=$pdo->query("SELECT login,country,$metric AS value,bot,metrics_at,status FROM ranking WHERE $metric IS NOT NULL ORDER BY $metric DESC,login COLLATE NOCASE,id");
+            while($row=$stmt->fetch()){
+                $record=[$row['login'],$row['country'],(int)$row['value'],(bool)$row['bot'],$row['metrics_at'],$row['status']];
+                foreach(['world',$row['country']] as $region){
+                    ++$counts[$region];
+                    $buffers[$region][]=$record;
+                    if(count($buffers[$region])===self::PAGE_SIZE){
+                        $this->json("$dir/rank/$region/$metric/".(++$pages[$region]).'.json',$buffers[$region]);
+                        $buffers[$region]=[];
                     }
                 }
-                if ($page) {
-                    $this->json("$dir/rank/$region/$metric/".(++$pageNo).'.json',$page);
-                }
-                $manifest['regions'][$region]['metrics'][$metric]=['count'=>$count,'pages'=>$pageNo];
+            }
+            foreach($regions as $region=>$label){
+                if($buffers[$region])$this->json("$dir/rank/$region/$metric/".(++$pages[$region]).'.json',$buffers[$region]);
+                $manifest['regions'][$region]['metrics'][$metric]=['count'=>$counts[$region],'pages'=>$pages[$region]];
             }
         }
-        $pdo->sqliteCreateFunction('login_bucket',static fn(string $login): string => substr(hash('sha256',strtolower($login)),0,2),1);
+        // Grow the number of lookup shards with the index; fetch only one shard per search.
+        $pdo->sqliteCreateFunction('login_bucket',static fn(string $login):string=>substr(hash('sha256',strtolower($login)),0,$prefix),1);
         $stmt=$pdo->query('SELECT *,login_bucket(login) AS bucket FROM ranking ORDER BY bucket,login COLLATE NOCASE,id');
         $bucket=null;$records=[];
-        while ($row=$stmt->fetch()) {
-            if ($bucket!==null && $bucket!==$row['bucket']) {
+        while($row=$stmt->fetch()){
+            if($bucket!==null && $bucket!==$row['bucket']){
                 $this->json("$dir/users/$bucket.json",$records);
                 $records=[];
             }
@@ -89,11 +110,11 @@ final class Exporter
             unset($row['bucket']);
             $records[]=$row;
         }
-        if ($bucket!==null) {
-            $this->json("$dir/users/$bucket.json",$records);
-        }
-        $this->json("$dir/coverage.json",$pdo->query('SELECT * FROM hours ORDER BY hour')->fetchAll());
-        $this->json("$dir/manifest.json",$manifest);
+        if($bucket!==null)$this->json("$dir/users/$bucket.json",$records);
+        // The manifest and coverage remain ordinary JSON and document every source/checksum.
+        $this->json("$dir/coverage.json",$pdo->query('SELECT h.*,s.raw_lines,s.invalid,s.duplicates FROM hours h LEFT JOIN archive_stats s ON s.hour=h.hour ORDER BY h.hour')->fetchAll(),false);
+        $manifest['export']=['files'=>$this->files+1,'payload_bytes'=>$this->bytes,'elapsed_seconds'=>round(microtime(true)-$started,2)];
+        $this->json("$dir/manifest.json",$manifest,false);
         return $manifest;
     }
 }

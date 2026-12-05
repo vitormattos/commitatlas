@@ -19,7 +19,7 @@ final class Database
             PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
             PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
         ]);
-        $this->pdo->exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
+        $this->pdo->exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA temp_store = FILE; PRAGMA cache_size = -32768;');
         $this->pdo->exec(<<<'SQL'
 CREATE TABLE IF NOT EXISTS actors (
     id INTEGER PRIMARY KEY, login TEXT NOT NULL, country TEXT NOT NULL DEFAULT 'ZZ',
@@ -41,6 +41,19 @@ CREATE TABLE IF NOT EXISTS hours (
     hour TEXT PRIMARY KEY, source TEXT NOT NULL, events INTEGER NOT NULL,
     bytes INTEGER NOT NULL, sha256 TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS rolling (
+    actor_id INTEGER PRIMARY KEY REFERENCES actors(id) ON DELETE CASCADE,
+    events INTEGER NOT NULL, pushes INTEGER NOT NULL, prs INTEGER NOT NULL,
+    issues INTEGER NOT NULL, reviews INTEGER NOT NULL,
+    score INTEGER GENERATED ALWAYS AS (pushes+prs+issues+reviews) STORED
+);
+CREATE INDEX IF NOT EXISTS rolling_priority ON rolling(score DESC,actor_id);
+CREATE INDEX IF NOT EXISTS actors_unmeasured_seen ON actors(seen_at DESC,id) WHERE metrics_at IS NULL;
+CREATE INDEX IF NOT EXISTS actors_measured_age ON actors(metrics_at,id) WHERE metrics_at IS NOT NULL;
+CREATE TABLE IF NOT EXISTS archive_stats (
+    hour TEXT PRIMARY KEY REFERENCES hours(hour) ON DELETE CASCADE,
+    raw_lines INTEGER NOT NULL, invalid INTEGER NOT NULL, duplicates INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS archive_failures (
     hour TEXT PRIMARY KEY, failures INTEGER NOT NULL, next_attempt INTEGER NOT NULL
 );
@@ -53,6 +66,31 @@ CREATE TABLE IF NOT EXISTS snapshots (
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS suppressed (id INTEGER PRIMARY KEY);
 SQL);
+    }
+
+    public function syncRolling(?string $start=null): void
+    {
+        $start ??= gmdate('Y-m-d',time()-365*86400);
+        $previous=$this->meta('rolling_start','');
+        if($previous===$start)return;
+        $this->pdo->beginTransaction();
+        try{
+            if($previous==='' || $previous>$start){
+                $this->pdo->exec('DELETE FROM rolling');
+                $stmt=$this->pdo->prepare('INSERT INTO rolling(actor_id,events,pushes,prs,issues,reviews) SELECT actor_id,SUM(events),SUM(pushes),SUM(prs),SUM(issues),SUM(reviews) FROM daily WHERE day>=? GROUP BY actor_id');
+                $stmt->execute([$start]);
+            }else{
+                // Only expired dates are scanned. Retain daily history for reproducibility.
+                $stmt=$this->pdo->prepare('WITH expired AS (SELECT actor_id,SUM(events) AS events,SUM(pushes) AS pushes,SUM(prs) AS prs,SUM(issues) AS issues,SUM(reviews) AS reviews FROM daily WHERE day>=? AND day<? GROUP BY actor_id) UPDATE rolling SET events=rolling.events-expired.events,pushes=rolling.pushes-expired.pushes,prs=rolling.prs-expired.prs,issues=rolling.issues-expired.issues,reviews=rolling.reviews-expired.reviews FROM expired WHERE expired.actor_id=rolling.actor_id');
+                $stmt->execute([$previous,$start]);
+                $this->pdo->exec('DELETE FROM rolling WHERE events=0');
+            }
+            $this->setMeta('rolling_start',$start);
+            $this->pdo->commit();
+        }catch(\Throwable $e){
+            $this->pdo->rollBack();
+            throw $e;
+        }
     }
 
     public function meta(string $key, string $default = ''): string

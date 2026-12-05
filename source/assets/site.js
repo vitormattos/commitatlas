@@ -2,12 +2,22 @@
 const $ = id => document.getElementById(id);
 const number = value => Number(value).toLocaleString();
 const root = new URL('../data/', document.currentScript.src);
-const get = async path => {
-    const res = await fetch(new URL(path, root));
+let manifest, sequence=0, rankingRequest;
+const configured = document.querySelector('meta[name="atlas-data-url"]')?.content;
+const dataRoot = configured ? new URL(configured,document.baseURI) : root;
+const get = async (path,signal) => {
+    const compressed = manifest?.compression === 'gzip' && !['manifest.json','coverage.json'].includes(path);
+    const url = new URL(path + (compressed ? '.gz' : ''), dataRoot);
+    if(manifest && path!=='manifest.json')url.searchParams.set('v',manifest.generated_at);
+    const res = await fetch(url,{signal,cache:path==='manifest.json'?'no-cache':'default'});
     if (!res.ok) throw new Error('HTTP ' + res.status);
-    return res.json();
+    if(!compressed)return res.json();
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    // Some hosts transparently decompress gzip; support both without guessing MIME types.
+    if(bytes[0]!==31 || bytes[1]!==139)return JSON.parse(new TextDecoder().decode(bytes));
+    const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
+    return new Response(stream).json();
 };
-let manifest, sequence=0;
 function el(tag,text,cls) {
     const node=document.createElement(tag);
     if(text!==undefined) node.textContent=text;
@@ -26,6 +36,8 @@ function option(select,value,label) {
 }
 async function render() {
     const seq=++sequence;
+    rankingRequest?.abort();
+    rankingRequest=new AbortController();
     const region=$('region').value, metric=$('metric').value;
     const info=manifest.regions[region].metrics[metric];
     const max=Math.max(1,info.pages);
@@ -37,7 +49,7 @@ async function render() {
     $('rows').replaceChildren();
     $('ranking-status').textContent='Loading…';
     try {
-        const rows=info.pages ? await get('rank/'+region+'/'+metric+'/'+page+'.json') : [];
+        const rows=info.pages ? await get('rank/'+region+'/'+metric+'/'+page+'.json',rankingRequest.signal) : [];
         if(seq!==sequence) return;
         for(const [i,[login,country,value,bot,sampled,status]] of rows.entries()) {
             const tr=el('tr');
@@ -62,7 +74,7 @@ $('lookup').addEventListener('submit',async event=>{
     if(!/^[a-z0-9_-]+(?:\[bot\])?$/.test(name)) {target.replaceChildren(el('p','Invalid GitHub login.'));return;}
     try {
         const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(name));
-        const bucket=new Uint8Array(digest)[0].toString(16).padStart(2,'0');
+        const bucket=Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,'0')).join('').slice(0,manifest.profile_prefix||2);
         let entries;
         try {entries=await get('users/'+bucket+'.json');}
         catch(error){if(error.message==='HTTP 404') entries=[];else throw error;}
@@ -84,7 +96,8 @@ async function init() {
         $('known').textContent=number(manifest.metrics_known);
         const hours=manifest.archive.reduce((n,s)=>n+Number(s.hours),0);
         $('hours').textContent=number(hours);
-        $('coverage').textContent='Partial index · '+number(manifest.accounts-manifest.metrics_known)+' accounts awaiting GitHub metrics · '+number(hours)+' archive hours processed (source gaps possible) · generated '+manifest.generated_at+'.';
+        const sources=manifest.archive.map(s=>s.source+': '+number(s.hours)+'h').join(' / ');
+        $('coverage').textContent='Partial index · '+number(manifest.accounts-manifest.metrics_known)+' accounts awaiting GitHub metrics · '+number(hours)+' archive hours processed ('+sources+'; source gaps possible) · generated '+manifest.generated_at+'.';
         $('region').replaceChildren();for(const [code,region] of Object.entries(manifest.regions))option($('region'),code,region.name);
         $('metric').replaceChildren();for(const [key,label] of Object.entries(manifest.metrics))option($('metric'),key,label);
         $('metric').value=manifest.metrics_known?'commits':'events';

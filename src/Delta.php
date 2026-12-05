@@ -1,0 +1,84 @@
+<?php
+declare(strict_types=1);
+namespace CommitAtlas;
+
+use RuntimeException;
+
+/**
+ * Independent archive workers can prepare a delta while a single API worker
+ * enriches the base checkpoint. Merge only disjoint hours in one transaction.
+ */
+final class Delta
+{
+    public static function create(Database $base,string $path,array $targets): Database
+    {
+        if(file_exists($path))throw new RuntimeException('Delta output must not exist');
+        $delta=new Database($path);
+        $delta->suppress(array_map('intval',$base->pdo->query('SELECT id FROM suppressed')->fetchAll(\PDO::FETCH_COLUMN)));
+        $read=$base->pdo->prepare('SELECT failures,next_attempt FROM archive_failures WHERE hour=?');
+        $write=$delta->pdo->prepare('INSERT INTO archive_failures VALUES (?,?,?)');
+        foreach($targets as $hour){
+            $read->execute([$hour]);
+            if($row=$read->fetch())$write->execute([$hour,$row['failures'],$row['next_attempt']]);
+        }
+        return $delta;
+    }
+
+    public static function merge(Database $base,string $path): array
+    {
+        if(!is_file($path))throw new RuntimeException('Missing archive delta');
+        $base->syncRolling();
+        $pdo=$base->pdo;
+        $pdo->exec('ATTACH DATABASE '.$pdo->quote(realpath($path)).' AS incoming');
+        try{
+            if($pdo->query('PRAGMA incoming.quick_check')->fetchColumn()!=='ok')throw new RuntimeException('Archive delta integrity check failed');
+            $pdo->beginTransaction();
+            if((int)$pdo->query('SELECT COUNT(*) FROM incoming.hours i JOIN main.hours m ON m.hour=i.hour')->fetchColumn()!==0){
+                throw new RuntimeException('Archive delta overlaps existing hours; refusing to double-count');
+            }
+            $count=(int)$pdo->query('SELECT COUNT(*) FROM incoming.hours')->fetchColumn();
+            $pdo->exec(<<<'SQL'
+INSERT INTO main.actors(id,login,bot,seen_at,discovery)
+SELECT a.id,a.login,a.bot,a.seen_at,a.discovery FROM incoming.actors a
+WHERE NOT EXISTS (SELECT 1 FROM main.suppressed s WHERE s.id=a.id)
+ON CONFLICT(id) DO UPDATE SET
+login=CASE WHEN actors.profile_at IS NULL AND excluded.seen_at>=actors.seen_at THEN excluded.login ELSE actors.login END,
+seen_at=MAX(actors.seen_at,excluded.seen_at),bot=MAX(actors.bot,excluded.bot)
+SQL);
+            $pdo->exec(<<<'SQL'
+INSERT INTO main.daily(actor_id,day,events,pushes,prs,issues,reviews)
+SELECT d.actor_id,d.day,d.events,d.pushes,d.prs,d.issues,d.reviews
+FROM incoming.daily d JOIN main.actors a ON a.id=d.actor_id WHERE 1=1
+ON CONFLICT(actor_id,day) DO UPDATE SET events=events+excluded.events,
+pushes=pushes+excluded.pushes,prs=prs+excluded.prs,issues=issues+excluded.issues,reviews=reviews+excluded.reviews
+SQL);
+            $r=$pdo->prepare(<<<'SQL'
+INSERT INTO main.rolling(actor_id,events,pushes,prs,issues,reviews)
+SELECT d.actor_id,SUM(d.events),SUM(d.pushes),SUM(d.prs),SUM(d.issues),SUM(d.reviews)
+FROM incoming.daily d JOIN main.actors a ON a.id=d.actor_id WHERE d.day>=? GROUP BY d.actor_id
+ON CONFLICT(actor_id) DO UPDATE SET events=events+excluded.events,
+pushes=pushes+excluded.pushes,prs=prs+excluded.prs,issues=issues+excluded.issues,reviews=reviews+excluded.reviews
+SQL);
+            $r->execute([$base->meta('rolling_start')]);
+            $pdo->exec('INSERT INTO main.hours SELECT * FROM incoming.hours');
+            $pdo->exec('INSERT INTO main.archive_stats SELECT * FROM incoming.archive_stats');
+            $pdo->exec('DELETE FROM main.archive_failures WHERE hour IN (SELECT hour FROM incoming.hours)');
+            $pdo->exec(<<<'SQL'
+INSERT INTO main.archive_failures SELECT f.* FROM incoming.archive_failures f
+WHERE NOT EXISTS (SELECT 1 FROM main.hours h WHERE h.hour=f.hour)
+ON CONFLICT(hour) DO UPDATE SET failures=excluded.failures,next_attempt=excluded.next_attempt
+SQL);
+            $last=$pdo->query("SELECT value FROM incoming.meta WHERE key='last_collect'")->fetchColumn();
+            if($last!==false)$base->setMeta('last_collect',(string)$last);
+            $pdo->commit();
+            return ['merged_hours'=>$count,'accounts'=>(int)$pdo->query('SELECT COUNT(*) FROM actors')->fetchColumn()];
+        }catch(\Throwable $e){
+            if($pdo->inTransaction())$pdo->rollBack();
+            throw $e;
+        }finally{
+            // Release the last statement before detaching the incoming database.
+            unset($r);
+            $pdo->exec('DETACH DATABASE incoming');
+        }
+    }
+}

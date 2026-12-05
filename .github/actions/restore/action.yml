@@ -1,0 +1,27 @@
+name: Restore checkpoint
+description: Restore a single pinned production checkpoint
+inputs:
+  base-run:
+    description: Workflow run containing the base checkpoint, or empty on first run
+    required: false
+    default: ''
+  token:
+    description: Read-only repository Actions token
+    required: true
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        BASE_RUN: ${{ inputs.base-run }}
+      run: |
+        set -euo pipefail
+        mkdir -p state
+        if [ -n "$BASE_RUN" ]; then
+          gh run download "$BASE_RUN" -n atlas-state -D state --repo "$GITHUB_REPOSITORY"
+          test -s state/atlas.sqlite
+          php -r '$db=new PDO("sqlite:state/atlas.sqlite"); if($db->query("PRAGMA quick_check")->fetchColumn()!=="ok") exit(1);'
+        else
+          echo "::notice::No previous state; starting a new index."
+        fi

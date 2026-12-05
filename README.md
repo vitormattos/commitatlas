@@ -11,9 +11,9 @@ Requires PHP 8.4+, Composer, curl, PDO SQLite, zlib and the gzip executable.
     composer install
     composer test
     composer lint
-    php bin/atlas.php collect 2
-    php bin/atlas.php discover 2
-    GITHUB_TOKEN=... php bin/atlas.php refresh 240 240
+    php bin/atlas.php collect 4 240 1
+    php bin/atlas.php discover 10 45
+    GITHUB_TOKEN=... php bin/atlas.php refresh 600 180
     php bin/atlas.php export state/public
     composer build
     cp -a state/public build_production/data
@@ -21,11 +21,17 @@ Requires PHP 8.4+, Composer, curl, PDO SQLite, zlib and the gzip executable.
 
 Use a public-only read credential for GraphQL. The Pages workflow uses its repository-scoped GITHUB_TOKEN; never use a token with private repository or organization access for published counts. The token is not written to disk or sent to archive servers.
 
-Collect downloads recent and historical hourly files, preserving completed checkpoints and hashes. Discover walks public user IDs with a persistent cursor. Refresh retries individual failures and saves successful daily snapshots. Export requires a fresh output directory; no arbitrary ranking limit. Set ATLAS_DB to change the state file. Set ARCHIVE_SOURCE=opendigger to use OpenDigger for dates from 2026-09-06; do not mix sources for the same hour. The default GH Archive is inexpensive but known to be incomplete.
+The collect command accepts historical hours, a time budget in seconds, and recent mirror hours. It uses OpenDigger for new hours from 2026-09-06 and GH Archive for older hours, interleaving both ranges. Set ARCHIVE_SOURCE=gharchive to explicitly use the original archive instead. Independently verified manifests are checked for size, SHA-256 and record count. Previously ingested hours keep their original provenance; do not sum overlapping sources.
+
+Discover walks public account IDs with a persistent cursor. Refresh adapts its serial GraphQL batch size, persists rate-limit cooldowns, and fairly interleaves recent, active, old and stale accounts. The export command requires a fresh output directory and writes gzip-compressed pages and hashed profile shards (schema 2), with plain JSON manifest and coverage files. Set ATLAS_EXPORT_PLAIN=1 for uncompressed exports. ATLAS_DATA_URL can point the static UI at a compatible separately hosted data origin.
+
+Bulk discovery is supported via import-users FILE SOURCE, taking newline-delimited JSON with id, login and seen_at. It adds identities only, not inferred contribution counts. See [performance notes](docs/performance.md) for the BigQuery query and measurements.
 
 ## Publication and data retention
 
-The GitHub Actions workflow restores the newest checkpoint artifact, runs bounded work, exports all discovered accounts and deploys Jigsaw to GitHub Pages. Runtime data is not versioned in Git. The checkpoint artifact expires after 90 days; production requires a durable backup outside Actions. GitHub Pages has a 1 GB published-site limit; oversized exports fail rather than silently truncate. Larger deployments need external object storage for JSON and persistent database storage.
+The hourly workflow pins one base checkpoint, runs archive collection and REST/GraphQL enrichment in parallel, and merges nonoverlapping archive deltas transactionally. Pushes use a bounded smoke cycle; scheduled runs and full manual dispatches use larger budgets. The combined checkpoint is uploaded before the Pages export. Intermediate artifacts expire in one day; newly created combined checkpoints expire in seven days. Historical daily counts and contribution snapshots remain in the combined database. Maintain an independent durable backup before treating this as a production archive.
+
+The GitHub Pages published site has a 1 GB limit. The workflow reserves a safety margin, saves the checkpoint and a complete temporary export if that budget is exceeded, and keeps the last published site instead of truncating rankings. For larger deployments, use a durable database/object store with an independent data origin. No external paid service is provisioned by this project.
 
 For a removal request, add the immutable numeric GitHub user ID to config/opt-out.json, run the publish workflow, and remove older data artifacts. Suppression prevents future rediscovery; deletion cascades to history. Do not log identifying details unnecessarily.
 

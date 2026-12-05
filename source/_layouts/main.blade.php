@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="description" content="{{ $page->description }}">
     <title>{{ $page->title }}</title>
+    <meta name="atlas-data-url" content="{{ $page->dataUrl }}">
     <link rel="stylesheet" href="{{ $page->baseUrl }}/assets/site.css">
 </head>
 <body>

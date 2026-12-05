@@ -10,7 +10,7 @@
 
 ## Data flow
 
-Hourly archive discovery + REST user-ID enumeration -> SQLite checkpoint and work queue -> bounded GraphQL batches -> daily metric snapshots -> streaming paginated JSON -> Jigsaw -> GitHub Pages.
+Pinned checkpoint -> independent archive delta + serial REST/GraphQL enrichment -> transactional merge -> daily history and incremental rolling totals -> gzip paginated JSON -> Jigsaw -> GitHub Pages.
 
 Every observed account remains discoverable, even when metrics are missing or zero. Numeric IDs deduplicate discovery; account renames are checked via REST. GraphQL results are isolated by alias and failed batches split recursively; single failures retry with separated fields and backoff. Last successful counts and window dates are preserved. REST enumeration starts from ID 0 and is incremental; eventual coverage depends on API quotas, new account growth and ongoing operation.
 
@@ -22,14 +22,14 @@ Rankings are independently ordered by metric, country and worldwide; unknown cou
 
 Initial pipeline is deliberately bounded per run, not per ranking. GitHub API quotas constrain enrichment; increasing PHP worker concurrency cannot remove these quotas. REST discovery and archive work can exceed enrichment throughput; measure pending and stale metrics and grow the capacity deliberately. A complete 365-day backfill and all-account census are not delivered by the MVP.
 
-OpenDigger may produce hundreds of MB per hour; default GH Archive is much smaller but demonstrably incomplete. For larger coverage, import deduplicated data using a dedicated collector, durable object storage, and partitioned PostgreSQL/ClickHouse or analytical Parquet. Keep static UI on Pages; move JSON shards to object storage with CORS and immutable versioned manifests. Do not work around GitHub rate limits by rotating credentials.
+OpenDigger may produce hundreds of MB per hour; it is now preferred from 2026-09-06. GH Archive is used before that date and remains an explicit alternative, with known capture gaps. For larger coverage, import deduplicated data using a dedicated collector, durable object storage, and partitioned PostgreSQL/ClickHouse or analytical Parquet. Keep static UI on Pages; move JSON shards to object storage with CORS and immutable versioned manifests. Do not work around GitHub rate limits by rotating credentials.
 
-GitHub Pages is limited to 1 GB; the pipeline fails if it exceeds the limit, rather than publishing a clipped list. State artifacts are not durable backups: retain a separate access-controlled store, and enforce removal requests in backups. Historic snapshots exist in SQLite; public historical lookup and longitudinal rank reconstruction are future work. The public site publishes the latest snapshot with per-user dates and coverage.
+GitHub Pages is limited to 1 GB; the pipeline fails if it exceeds the limit, rather than publishing a clipped list. State artifacts are not durable backups: retain a separate access-controlled store, and enforce removal requests in backups. State checkpoints precede export, so oversized datasets do not discard collection progress. Historic snapshots exist in SQLite; public historical lookup and longitudinal rank reconstruction are future work. The public site publishes the latest snapshot with per-user dates and coverage.
 
 ## Further validation
 
-- Live throughput and API error rates by batch size, including very expensive accounts.
-- Comprehensive fixture tests for partial GraphQL responses, timeouts, rate limits, and rename handling.
+- Compare measured throughput and API error rates over full adaptive cycles, including very expensive accounts.
+- Continue extending fixture tests for partial GraphQL responses, timeouts, rate limits, rename handling, and extreme activity.
 - Comparative archive quality checks, source manifests and cross-hour duplicate detection.
 - Durable checkpoint storage, independent scheduler and horizontal workers if the backlog requires them.
 - Verify opt-out against older state artifacts and cached copies; a GitHub Pages update cannot retract third-party copies.
