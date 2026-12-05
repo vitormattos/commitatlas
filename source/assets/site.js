@@ -2,23 +2,100 @@
 const $ = id => document.getElementById(id);
 const number = value => Number(value).toLocaleString();
 const root = new URL('../data/', document.currentScript.src);
-let manifest, sequence=0, rankingRequest;
+let manifest, sequence=0, rankingRequest, lookupRequest, lookupSequence=0;
 const chunkCache=new Map();
 const configured = document.querySelector('meta[name="atlas-data-url"]')?.content;
 const dataRoot = configured ? new URL(configured.endsWith('/')?configured:configured+'/',document.baseURI) : root;
-const get = async (path,signal) => {
-    const compressed = manifest?.compression === 'gzip' && !['manifest.json','coverage.json'].includes(path);
-    const url = new URL(path + (compressed ? '.gz' : ''), dataRoot);
-    if(manifest && path!=='manifest.json')url.searchParams.set('v',manifest.generated_at);
-    const res = await fetch(url,{signal,cache:path==='manifest.json'?'no-cache':'default'});
-    if (!res.ok) throw new Error('HTTP ' + res.status);
-    if(!compressed)return res.json();
-    const bytes = new Uint8Array(await res.arrayBuffer());
-    // Some hosts transparently decompress gzip; support both without guessing MIME types.
-    if(bytes[0]!==31 || bytes[1]!==139)return JSON.parse(new TextDecoder().decode(bytes));
-    const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
-    return new Response(stream).json();
-};
+const catalogCache=new Map();
+const hasOwn=(object,key)=>Object.prototype.hasOwnProperty.call(object,key);
+function versionGroup(path) {
+    let match=path.match(/^rank\/([A-Za-z0-9]+)\/([a-z_]+)\/(\d+)\.json$/);
+    if(match)return 'rank/'+match[1]+'/'+match[2]+'/'+Math.floor((Number(match[3])-1)/(manifest.version_block_size||128));
+    match=path.match(/^rank\/([A-Za-z0-9]+)\/[a-z_-]+\.json$/);
+    if(match)return 'rank/'+match[1]+'/index';
+    match=path.match(/^users\/([0-9a-f]{2,4})\.json$/);
+    if(match)return 'users/'+match[1].slice(0,Math.max(1,match[1].length-2));
+    return null;
+}
+async function readJson(path,signal,version=null,verified=false,reload=false) {
+    const compressed=manifest?.compression==='gzip'&&!['manifest.json','coverage.json'].includes(path);
+    const url=new URL(path+(compressed?'.gz':''),dataRoot);
+    if(version)url.searchParams.set('v',version);
+    const cache=reload?'reload':verified?'force-cache':path==='manifest.json'?'no-cache':'default';
+    const res=await fetch(url,{signal,cache});
+    if(!res.ok)throw new Error(verified&&res.status===404?'Dataset version changed; reload this page.':'HTTP '+res.status);
+    let bytes=new Uint8Array(await res.arrayBuffer());
+    if(compressed&&bytes[0]===31&&bytes[1]===139){
+        const stream=new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
+        bytes=new Uint8Array(await new Response(stream).arrayBuffer());
+    }
+    if(verified){
+        const hash=await crypto.subtle.digest('SHA-256',bytes);
+        const digest=Array.from(new Uint8Array(hash).slice(0,16),b=>b.toString(16).padStart(2,'0')).join('');
+        if(digest!==version){
+            // A stale browser response or a new Pages deployment may have
+            // arrived after the manifest. Retry from the origin once, never
+            // combine mismatched pages with an older rank/count index.
+            if(!reload)return readJson(path,signal,version,true,true);
+            throw new Error('Dataset version changed; reload this page.');
+        }
+    }
+    return JSON.parse(new TextDecoder().decode(bytes));
+}
+async function get(path,signal) {
+    if(path==='manifest.json')return readJson(path,signal);
+    const group=manifest?.asset_versions?versionGroup(path):null;
+    if(group!==null){
+        if(!hasOwn(manifest.asset_versions,group))throw new Error('HTTP 404');
+        let versions=manifest.asset_versions[group];
+        if(typeof versions==='string'){
+            let entries=catalogCache.get(group);
+            if(!entries){
+                entries=await readJson('versions/'+group+'.json',signal,versions,true);
+                if(signal?.aborted)throw new DOMException('Aborted','AbortError');
+                catalogCache.set(group,entries);
+                if(catalogCache.size>16)catalogCache.delete(catalogCache.keys().next().value);
+            }
+            versions=entries;
+        }
+        const file=path.slice(path.lastIndexOf('/')+1);
+        if(!hasOwn(versions,file))throw new Error('HTTP 404');
+        return readJson(path,signal,versions[file],true);
+    }
+    return readJson(path,signal,manifest?.generated_at||null);
+}
+function profileRows(entries,name) {
+    if(manifest.profile_encoding!=='sparse-columns-v1'){
+        return entries.filter(item=>item.login.toLowerCase()===name);
+    }
+    const [ids,logins,columns]=entries;
+    if(ids.length!==logins.length)throw new Error('Invalid profile shard');
+    const found=[];
+    for(let i=0;i<logins.length;i++){
+        if(logins[i].toLowerCase()!==name)continue;
+        const row={id:ids[i],login:logins[i],...manifest.profile_defaults};
+        for(const key of Object.keys(manifest.profile_defaults)){
+            const values=columns[key];
+            if(values===undefined)continue;
+            if(Array.isArray(values)){
+                if(values.length!==logins.length)throw new Error('Invalid profile column');
+                row[key]=values[i];
+            }else{
+                const sparse=values.s;
+                if(!Array.isArray(sparse)||sparse.length%2!==0)throw new Error('Invalid sparse profile column');
+                let index=-1;
+                for(let j=0;j<sparse.length;j+=2){
+                    if(!Number.isInteger(sparse[j])||sparse[j]<1)throw new Error('Invalid profile offset');
+                    index+=sparse[j];
+                    if(index===i){row[key]=sparse[j+1];break;}
+                    if(index>i)break;
+                }
+            }
+        }
+        found.push(row);
+    }
+    return found;
+}
 function el(tag,text,cls) {
     const node=document.createElement(tag);
     if(text!==undefined) node.textContent=text;
@@ -36,7 +113,11 @@ function option(select,value,label) {
     select.append(node);
 }
 async function cached(path,signal) {
-    if(chunkCache.has(path))return chunkCache.get(path);
+    if(chunkCache.has(path)){
+        const entry=chunkCache.get(path);
+        chunkCache.delete(path);chunkCache.set(path,entry);
+        return entry;
+    }
     const data=await get(path,signal);
     if(signal?.aborted)throw new DOMException('Aborted','AbortError');
     chunkCache.set(path,data);
@@ -136,6 +217,10 @@ async function render() {
 }
 $('lookup').addEventListener('submit',async event=>{
     event.preventDefault();
+    const seq=++lookupSequence;
+    lookupRequest?.abort();
+    lookupRequest=new AbortController();
+    const signal=lookupRequest.signal;
     const name=$('login').value.trim().toLowerCase(), target=$('profile');
     if(!manifest){target.replaceChildren(el('p','Dataset not loaded yet.'));return;}
     target.replaceChildren(el('p','Looking up '+name+'…'));
@@ -144,18 +229,28 @@ $('lookup').addEventListener('submit',async event=>{
         const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(name));
         const bucket=Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,'0')).join('').slice(0,manifest.profile_prefix||2);
         let entries;
-        try {entries=await get('users/'+bucket+'.json');}
-        catch(error){if(error.message==='HTTP 404') entries=[];else throw error;}
-        if($('login').value.trim().toLowerCase()!==name)return;
-        const row=entries.find(item=>item.login.toLowerCase()===name);
-        if(!row){target.replaceChildren(el('p','Not discovered in this snapshot. This is not evidence of zero activity.'));return;}
-        const title=el('h3');title.append(account(row.login));
-        const grid=el('div',undefined,'profile-grid');
-        for(const [metric,label] of Object.entries(manifest.metrics)){
-            const cell=el('div',label);cell.append(el('strong',row[metric]===null?'Pending':number(row[metric])));grid.append(cell);
+        try {entries=await cached('users/'+bucket+'.json',signal);}
+        catch(error){
+            // For schema 6, absence in the catalog indicates a missing shard.
+            // A listed object returning 404 instead indicates a publication race.
+            if(error.message==='HTTP 404')entries=null;else throw error;
         }
-        target.replaceChildren(title,el('p','Country: '+(row.country==='ZZ'?'Unknown':row.country)+' · GitHub sample: '+(row.metrics_at||'Pending')+' · Window: '+(row.window_start||'Unknown')+' — '+(row.window_end||'Unknown')),grid);
-    }catch(error){target.replaceChildren(el('p','Lookup unavailable: '+error.message,'error'));}
+        if(seq!==lookupSequence||$('login').value.trim().toLowerCase()!==name)return;
+        const rows=entries?profileRows(entries,name):[];
+        if(!rows.length){target.replaceChildren(el('p','Not discovered in this snapshot. This is not evidence of zero activity.'));return;}
+        target.replaceChildren();
+        if(rows.length>1)target.append(el('p','Multiple recorded accounts share this login. The identities are listed separately.'));
+        for(const row of rows){
+            const title=el('h3');title.append(rows.length===1?account(row.login):el('span',row.login));
+            const grid=el('div',undefined,'profile-grid');
+            for(const [metric,label] of Object.entries(manifest.metrics)){
+                const cell=el('div',label);cell.append(el('strong',row[metric]===null?'Pending':number(row[metric])));grid.append(cell);
+            }
+            target.append(title,el('p','GitHub ID: '+row.id+' · Country: '+(row.country==='ZZ'?'Unknown':row.country)+' · GitHub sample: '+(row.metrics_at||'Pending')+' · Window: '+(row.window_start||'Unknown')+' — '+(row.window_end||'Unknown')),grid);
+        }
+    }catch(error){
+        if(seq===lookupSequence&&!signal.aborted&&$('login').value.trim().toLowerCase()===name)target.replaceChildren(el('p','Lookup unavailable: '+error.message,'error'));
+    }
 });
 async function init() {
     try{

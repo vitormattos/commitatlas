@@ -354,6 +354,9 @@ SQL);
         $start = $end->modify('-365 days')->format('Y-m-d\TH:i:s\Z');
         $end = $end->modify('-1 second')->format('Y-m-d\TH:i:s\Z');
         $this->batchSize=max(2,min($this->batchMaximum,(int)$this->db->meta('graphql_batch_v3','8')));
+        $heavyBatch=max(1,min(8,(int)$this->db->meta('graphql_heavy_batch_v1','2')));
+        $cohorts=['ordinary'=>['requests'=>0,'attempted'=>0,'updated'=>0,'seconds'=>0.0],
+            'active'=>['requests'=>0,'attempted'=>0,'updated'=>0,'seconds'=>0.0]];
         $this->queries=0;$this->querySeconds=0;$this->splitQueries=0;$this->consecutiveFailures=0;$this->cachedFields=0;$this->nodeLookups=0;$this->identityCooldowns=0;$this->errors=[];
         $started=microtime(true);
         $activeIds=array_fill_keys(array_column($active,'id'),true);
@@ -374,15 +377,23 @@ SQL);
                 // Alternate independent cohorts; retain every account in the queue.
                 $isHeavy=$heavyOffset<count($heavy) && ($offset>=count($normal)||$turn++%4===3);
                 if($isHeavy){
-                    $batch=array_slice($heavy,$heavyOffset,2);$heavyOffset+=count($batch);
+                    $batch=array_slice($heavy,$heavyOffset,$heavyBatch);$heavyOffset+=count($batch);
                 }else{
                     $batch=array_slice($normal,$offset,$this->batchSize);$offset+=count($batch);
                 }
                 $before=$this->splitQueries;
+                $priorAttempted=$stats['attempted'];$priorUpdated=$stats['updated'];$priorRequests=$this->queries;
                 $t=microtime(true);
                 $this->batch($batch,$start,$end,$stats,$normalDeadline);
                 $elapsed=microtime(true)-$t;
-                if(!$isHeavy){
+                $cohort=$isHeavy?'active':'ordinary';
+                $cohorts[$cohort]['requests']+=$this->queries-$priorRequests;
+                $cohorts[$cohort]['attempted']+=$stats['attempted']-$priorAttempted;
+                $cohorts[$cohort]['updated']+=$stats['updated']-$priorUpdated;
+                $cohorts[$cohort]['seconds']+=$elapsed;
+                if($isHeavy){
+                    $heavyBatch=self::tuneActiveBatch($heavyBatch,count($batch),$stats['updated']-$priorUpdated,$elapsed,$this->splitQueries>$before);
+                }else{
                     if($this->splitQueries>$before || $elapsed>9.5){
                         $this->batchSize=max(2,intdiv($this->batchSize,2));
                     }elseif($elapsed<4.0 && count($batch)===$this->batchSize){
@@ -410,11 +421,27 @@ SQL);
             $stats['retry_at']=gmdate('c',$e->retryAt);
         }finally{
             $this->db->setMeta('graphql_batch_v3',(string)$this->batchSize);
+            $this->db->setMeta('graphql_heavy_batch_v1',(string)$heavyBatch);
+            foreach($cohorts as &$cohort)$cohort['seconds']=round($cohort['seconds'],2);
+            unset($cohort);
+            $stats['cohorts']=$cohorts;
+            $stats['next_active_batch']=$heavyBatch;
             $stats+=['elapsed_seconds'=>round(microtime(true)-$started,2),'graphql_requests'=>$this->queries,'graphql_seconds'=>round($this->querySeconds,2),'split_queries'=>$this->splitQueries,'next_batch'=>$this->batchSize,'cached_fields_reused'=>$this->cachedFields,'node_lookups'=>$this->nodeLookups,'identity_cooldowns'=>$this->identityCooldowns,'errors'=>$this->errors];
             if($this->http instanceof Http)$stats['http']=$this->http->telemetry();
             $this->db->setMeta('last_refresh',json_encode($stats,JSON_THROW_ON_ERROR));
         }
         return $stats;
+    }
+
+    /** Separate AIMD controller for high-observed-activity profiles.
+     * Observed activity is a scheduling hint, not a measure of query cost.
+     */
+    public static function tuneActiveBatch(int $current,int $requested,int $updated,float $seconds,bool $failed):int
+    {
+        $current=max(1,min(8,$current));
+        if($failed||$seconds>=8.5)return max(1,intdiv($current,2));
+        if($requested===$current&&$updated===$requested&&$seconds<4.0)return min(8,$current+1);
+        return $current;
     }
 
     private function batch(array $rows, string $start, string $end, array &$stats, int $deadline, bool $retryMode=false): void

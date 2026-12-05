@@ -22,15 +22,19 @@ final class Exporter
     private const SHARED_ZEROS=['pushes'=>1,'prs'=>2,'issues'=>4,'reviews'=>8,'events'=>16];
     private int $files=0;
     private int $bytes=0;
+    private AssetVersions $versions;
+    private string $outputRoot;
 
     public function __construct(private readonly Database $db,private readonly bool $compress=true) {}
 
-    private function json(string $file,array $data,bool $compress=true): void
+    private function json(string $file,array $data,bool $compress=true,int $level=3): string
     {
         $payload=json_encode($data,JSON_THROW_ON_ERROR|JSON_UNESCAPED_SLASHES|JSON_UNESCAPED_UNICODE);
+        $digest=AssetVersions::digest($payload);
+        $this->versions->add(substr($file,strlen($this->outputRoot)+1),$digest);
         if($compress && $this->compress){
             $file.='.gz';
-            $payload=gzencode($payload,3);
+            $payload=gzencode($payload,$level);
             if($payload===false)throw new RuntimeException('Compression failed');
         }
         if(!is_dir(dirname($file)) && !mkdir(dirname($file),0775,true) && !is_dir(dirname($file))){
@@ -40,6 +44,7 @@ final class Exporter
         if($written!==strlen($payload))throw new RuntimeException('Export write failed');
         ++$this->files;
         $this->bytes+=$written;
+        return $digest;
     }
 
     public function write(string $dir): array
@@ -47,6 +52,9 @@ final class Exporter
         if(file_exists($dir))throw new RuntimeException('Export directory must not exist: '.$dir);
         if(!mkdir($dir,0775,true))throw new RuntimeException('Cannot create export directory');
         $this->files=0;$this->bytes=0;
+        $this->versions=new AssetVersions();
+        $this->outputRoot=rtrim($dir,'/');
+        $dir=$this->outputRoot;
         $started=microtime(true);
         $pdo=$this->db->pdo;
         $this->db->syncRolling();
@@ -59,7 +67,7 @@ final class Exporter
         $prefix=$accounts<500000?2:($accounts<8000000?3:4);
         $floor=$pdo->quote($start.'T00:00:00Z');
         $manifest=[
-            'schema'=>5,'zero_masks'=>self::SHARED_ZEROS,'compression'=>$this->compress?'gzip':'none','profile_prefix'=>$prefix,
+            'schema'=>6,'profile_encoding'=>'sparse-columns-v1','profile_defaults'=>ProfileCodec::DEFAULTS,'version_block_size'=>AssetVersions::BLOCK_SIZE,'zero_masks'=>self::SHARED_ZEROS,'compression'=>$this->compress?'gzip':'none','profile_prefix'=>$prefix,
             'generated_at'=>gmdate('Y-m-d\TH:i:s\Z'),'page_size'=>self::PAGE_SIZE,'chunk_size'=>self::CHUNK_SIZE,
             'window_start'=>$start,'accounts'=>$accounts,
             'metrics_known'=>(int)$pdo->query('SELECT COUNT(commits) FROM ranking')->fetchColumn(),
@@ -151,14 +159,15 @@ final class Exporter
         $bucket=null;$records=[];
         while($row=$stmt->fetch()){
             if($bucket!==null && $bucket!==$row['bucket']){
-                $this->json("$dir/users/$bucket.json",$records);
+                $this->json("$dir/users/$bucket.json",ProfileCodec::encode($records),true,6);
                 $records=[];
             }
             $bucket=$row['bucket'];
             unset($row['bucket'],$row['status'],$row['bot']);
             $records[]=$row;
         }
-        if($bucket!==null)$this->json("$dir/users/$bucket.json",$records);
+        if($bucket!==null)$this->json("$dir/users/$bucket.json",ProfileCodec::encode($records),true,6);
+        $manifest['asset_versions']=$this->versions->catalogs(fn(string $path,array $values):string=>$this->json("$dir/$path",$values));
         // The manifest and coverage remain ordinary JSON and document every source/checksum.
         $this->json("$dir/coverage.json",$pdo->query('SELECT h.*,s.raw_lines,s.invalid,s.duplicates,r.original_sha256,r.original_events,r.original_bytes,r.mirror_sha256,r.mirror_events,r.mirror_bytes,r.reconciled_at FROM hours h LEFT JOIN archive_stats s ON s.hour=h.hour LEFT JOIN archive_reconciliations r ON r.hour=h.hour WHERE h.hour>='.$floor.' ORDER BY h.hour')->fetchAll(),false);
         $manifest['export']=['files'=>$this->files+1,'payload_bytes'=>$this->bytes,'elapsed_seconds'=>round(microtime(true)-$started,2)];

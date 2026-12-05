@@ -26,5 +26,5 @@
     <div class="table-scroll"><table><thead><tr><th scope="col">Rank</th><th scope="col">GitHub account</th><th scope="col">Country</th><th scope="col">Count</th><th scope="col">GitHub sample</th></tr></thead><tbody id="rows"></tbody></table></div>
     <div class="paging"><button id="prev" disabled>Previous</button><label>Page <input type="number" id="page" min="1" value="1"></label><button id="go">Go</button><button id="next" disabled>Next</button></div>
 </section>
-<script src="{{ $page->baseUrl }}/assets/site.js" defer></script>
+<script src="{{ $page->baseUrl }}/assets/site.js?v={{ $page->scriptVersion }}" defer></script>
 @endsection

@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
 require dirname(__DIR__).'/vendor/autoload.php';
-use CommitAtlas\{Archive,ArchiveRunner,BulkImport,Country,Database,Delta,Exporter,GitHub,GitHubApi,Http,MetricsDelta,Reconcile,ReviewRepair};
+use CommitAtlas\{Archive,ArchiveRunner,AssetVersions,BulkImport,Country,Database,Delta,Exporter,GitHub,GitHubApi,Http,MetricsDelta,Reconcile,ReviewRepair};
 function check(bool $value,string $message):void { if(!$value)throw new RuntimeException($message); }
 $db=new Database(':memory:');
 $archive=new Archive($db,new Http());
@@ -102,7 +102,7 @@ try {
     check(count($zeroRows)===260,'Shared rows contain each eligible account once');
     $idx=json_decode(gzdecode(file_get_contents($dir.'/public/rank/world/zero-index.json.gz')),true);
     check($idx['pushes'][0]===[1,259] && $idx['reviews'][0]===[1,260],'Exact prefix counts for zero ranks');
-    check($m['schema']===5 && $m['compression']==='gzip','Compressed schema');
+    check($m['schema']===6 && $m['compression']==='gzip','Compressed schema');
     check($m['regions']['BR']['metrics']['commits']['count']===2,'Global and regional ranks agree');
     check((int)$db->pdo->query('SELECT SUM(events) FROM rolling')->fetchColumn()===2,'Rolling counter agrees with archive');
     $db->syncRolling(gmdate('Y-m-d',time()+86400));
@@ -120,6 +120,27 @@ try {
     check((int)$db->pdo->query('SELECT COUNT(*) FROM actors WHERE id=1')->fetchColumn()===0,'Opt-out survives discovery');
     check((int)$db->pdo->query('SELECT COUNT(*) FROM daily WHERE actor_id=1')->fetchColumn()===0,'Opt-out cascades');
 
+    check($m['profile_encoding']==='sparse-columns-v1' && $m['profile_defaults']['commits']===null && $m['profile_defaults']['events']===0,'Unknown annual metric differs from observed zero');
+    $bucket=substr(hash('sha256','zero-followers'),0,$m['profile_prefix']);
+    $path='users/'.$bucket.'.json';
+    $group=AssetVersions::group($path);
+    $versions=$m['asset_versions'][$group];
+    if(is_string($versions)){
+        $catalog=gzdecode(file_get_contents($dir.'/public/versions/'.$group.'.json.gz'));
+        check(AssetVersions::digest($catalog)===$versions,'Catalog bytes match manifest version');
+        $versions=json_decode($catalog,true);
+    }
+    $plain=gzdecode(file_get_contents($dir.'/public/'.$path.'.gz'));
+    check(AssetVersions::digest($plain)===$versions[basename($path)],'Profile bytes match catalog digest');
+    $decoded=json_decode($plain,true);
+    $index=array_search('zero-followers',$decoded[1],true);
+    check($index!==false && $decoded[0][$index]===1,'Columnar profile retains immutable ID');
+    check(AssetVersions::group('rank/world/events/128.json')==='rank/world/events/0' && AssetVersions::group('rank/world/events/129.json')==='rank/world/events/1','Bounded version catalogs');
+    check(GitHub::tuneActiveBatch(2,2,2,2.0,false)===3,'Fast complete active batch can grow');
+    check(GitHub::tuneActiveBatch(8,8,8,2.0,false)===8,'Active batch has an independent safety cap');
+    check(GitHub::tuneActiveBatch(6,6,0,10.1,true)===3,'Slow failed active batch shrinks');
+    check(GitHub::tuneActiveBatch(1,1,0,9.0,true)===1,'Very expensive active profiles can be queried individually');
+    check(GitHub::tuneActiveBatch(4,4,3,1.0,false)===4,'Partial success does not increase active batch size');
     $denseDb=new Database(':memory:');
     $st=$denseDb->actorStatement();
     for($i=1;$i<=1400;$i++){
@@ -378,6 +399,7 @@ try {
     $apiBase->pdo->exec("INSERT INTO actor_nodes VALUES (1001,'old-node',0),(1003,'already-known',0)");
     $apiBase->setMeta('checkpoint_generation','base-001');
     $apiBase->setMeta('users_since','998');
+    $apiBase->setMeta('graphql_heavy_batch_v1','4');
     $apiBase->setMeta('last_collect','archive-meta');
     $apiBase->suppress([1006]);
     $apiPlanPath=$dir.'/api-plan.sqlite';
@@ -398,6 +420,8 @@ try {
         $wst->execute(['id'=>$id,'login'=>'discovered-'.$id,'bot'=>0,'seen'=>'1970-01-01T00:00:00Z','source'=>'github-users']);
     }
     $work->pdo->exec("INSERT INTO actor_nodes VALUES (1003,'official-new-node',0),(1007,'new-user-node',0),(1008,'node-new-1008',0)");
+    check($work->meta('graphql_heavy_batch_v1')==='4','Adaptive active-batch state included in compact API plan');
+    $work->setMeta('graphql_heavy_batch_v1','5');
     $work->setMeta('users_since','1007');
     $work->setMeta('last_profiles','profile-stats');
     $work->setMeta('last_collect','wrong-archive-meta');
@@ -421,6 +445,7 @@ try {
     check((int)$apiBase->pdo->query('SELECT SUM(events) FROM daily')->fetchColumn()===130 && (int)$apiBase->pdo->query('SELECT SUM(events) FROM rolling')->fetchColumn()===130,'No loss of archive or rolling aggregates');
     check((int)$apiBase->pdo->query('SELECT count(*) FROM actors WHERE id IN (1006,1007)')->fetchColumn()===0,'Suppression at planning and merge prevents reinsertion');
     check($apiBase->pdo->query('SELECT login FROM actors WHERE id=1008')->fetchColumn()==='discovered-1008','Previously unknown REST identity inserted without a fake sample');
+    check($apiBase->meta('graphql_heavy_batch_v1')==='5','Adaptive active-batch state retained after merge');
     check($apiBase->meta('users_since')==='1007' && $apiBase->meta('last_collect')==='archive-meta','API cursor retained and archive metadata untouched');
     $rejected=false;try{MetricsDelta::merge($apiBase,$deltaApiPath);}catch(RuntimeException){$rejected=true;}
     check($rejected,'Same API generation cannot be merged twice');

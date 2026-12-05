@@ -6,7 +6,7 @@
     <meta name="description" content="{{ $page->description }}">
     <title>{{ $page->title }}</title>
     <meta name="atlas-data-url" content="{{ $page->dataUrl }}">
-    <link rel="stylesheet" href="{{ $page->baseUrl }}/assets/site.css">
+    <link rel="stylesheet" href="{{ $page->baseUrl }}/assets/site.css?v={{ $page->styleVersion }}">
 </head>
 <body>
 <header><div class="shell masthead"><a class="brand" href="{{ $page->baseUrl }}/">CommitAtlas<span> / open activity data</span></a><nav><a href="{{ $page->baseUrl }}/methodology/">Methodology</a><a href="https://github.com/vitormattos/commitatlas">Source</a></nav></div></header>

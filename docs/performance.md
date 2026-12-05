@@ -340,3 +340,77 @@ workers or extending the budget. Check free space before each download and
 stop safely with a 5 GiB reserve for temporary files and database merges;
 unprocessed hours remain eligible for the next run. The new capacity is not
 a measured throughput guarantee. The annual API remains the limiting lane.
+
+
+## Sparse profile columns, content versions and adaptive active batches (2026-12-05)
+
+The profile lookup used repeated JSON object keys and default values for
+every account, even though most annual samples and countries were pending.
+Schema 6 represents a profile shard as [ids, logins, columns]. The manifest
+defines the default of each column. Unknown annual counts and timestamps
+remain null; unobserved public-event counts remain zero; unresolved country
+remains ZZ. Columns that contain only defaults are omitted. Dense columns
+use a regular vector; sufficiently sparse columns use an object with key s
+and alternating positive index deltas and non-default values (initial
+index -1). The client reconstructs all original fields for a lookup and
+lists ambiguous logins separately by immutable account ID. Repeated lookups
+share the existing bounded LRU cache. Stale responses from aborted lookups
+cannot replace newer results.
+
+A bounded benchmark of encodings on a real 832,547-account checkpoint
+found compressed sparse columns substantially smaller than compressed row
+arrays or JSON objects. PHP full-export validation compared the previous
+and new implementations against that same checkpoint:
+- All 832,547 reconstructed profile objects match the prior data exactly.
+- All 2,563 ranking/index files are byte-identical after decompression.
+- All 6,659 rank and profile content digests match their version catalogs.
+- Profile payload: 18,435,095 -> 13,008,014 bytes (29.44% less).
+- Total published bytes including manifest: 35,452,780 -> 30,205,464
+  (14.80% less); 6,661 -> 6,696 files. The additional catalog files occupy
+  144,614 bytes; manifest 45,640 -> 80,791 bytes.
+- Local export: 18.69 -> 21.48 seconds. This trades a small build-time cost
+  for reduced published storage and potentially less visitor bandwidth.
+- Browser regression tests cover sparse defaults, duplicate logins, gzip
+  and transparent decoding, stable URLs across publication timestamps,
+  bounded cache, missing shards, mismatched versions, and legacy schema
+  compatibility. Headless Chrome also rendered the real schema 6 dataset.
+
+The version catalog partitions numeric ranking chunks in groups of 128
+and profile buckets by prefix. Small groups are inline; larger groups
+are separate gzip objects loaded only as needed. Every rank/profile file
+and external catalog is identified by the first 128 bits of SHA-256 over
+its exact uncompressed JSON bytes. Unlike the former global timestamp
+query string, unchanged contents keep the same URL across publications.
+The browser checks the digest after decompression, requests a reload once
+on mismatch, then reports a changed dataset instead of silently combining
+inconsistent snapshots. A listed resource returning HTTP 404 is also a
+version error. The manifest remains revalidated. CSS and JavaScript URLs
+include their own content versions. No service worker, second dataset or
+historical objects are retained. Stable URLs permit ordinary browser
+cache reuse, not a guarantee of saved bandwidth: early bootstrap causes
+frequent changes and GitHub Pages controls its own HTTP cache headers.
+A live HEAD/conditional request returned Cache-Control max-age=600 and
+HTTP 304 for a matching ETag on an unchanged ranking object.
+
+A separate bounded serial GraphQL test used four previously measured
+high-activity public accounts and four lower-activity accounts. Combined
+versus split contributionCollection scalar queries returned identical
+counts for all eight: active 2.086 vs 2.957 s; ordinary 3.119 vs 3.498 s
+(including CLI/network overhead). Do not split successful combined queries
+by default; use the existing partial-field recovery path. The small sample
+is not a general throughput prediction.
+
+The formerly fixed two-account active batch now has a separate AIMD
+controller with range 1--8. Complete fast batches grow by one; whole
+failures or latency >=8.5 s halve the size. Partial successes do not grow
+the batch. The ordinary controller is unchanged. Persist both controllers
+through compact API plans/deltas and expose cohort timing and completion
+counts in the refresh telemetry. Keep all API requests serial; the
+official GitHub GraphQL limits include compute and timeout constraints.
+Production throughput improvements from this controller remain to be measured.
+
+The website still publishes an entire Pages artifact per deploy. Content
+versions improve browser caching, not incremental deployment on GitHub
+Pages. Automatic reuse of completed deltas after a failed publisher remains
+a separate improvement; any recovery must be tied to the exact pinned base
+generation and must not silently apply incompatible data.

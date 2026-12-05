@@ -1,0 +1,83 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import vm from 'node:vm';
+import {createHash,webcrypto} from 'node:crypto';
+import {gzipSync} from 'node:zlib';
+
+const plain=await fs.readFile(new URL('../source/assets/site.js',import.meta.url),'utf8');
+const end=plain.indexOf("$('lookup').addEventListener");
+assert.ok(end>0);
+const program=plain.slice(0,end)+'\nthis.setManifest=m=>{manifest=m;chunkCache.clear();catalogCache.clear();};this.api={get,cached,profileRows,rankingRows,versionGroup};';
+const encode=value=>Buffer.from(JSON.stringify(value));
+const hash=bytes=>createHash('sha256').update(bytes).digest('hex').slice(0,32);
+const payloads=new Map();
+const requests=[];
+const catalog={'128.json':hash(encode([['alice','ZZ',5,false,null,'pending']]))};
+const m={
+    schema:6,compression:'gzip',version_block_size:128,generated_at:'first',
+    profile_encoding:'sparse-columns-v1',
+    profile_defaults:{country:'ZZ',commits:null,events:0,metrics_at:null},
+    page_size:200,chunk_size:1000,zero_masks:{events:16},
+    asset_versions:{
+        'rank/world/events/0':hash(encode(catalog)),
+        'users/a':{'abc.json':hash(encode([[1,2,3,4,5],['Alice','Bob','alice','bot[bot]','other'],{country:{s:[2,'BR']},commits:{s:[1,0]},events:[0,1,2,3,4]}]))}
+    }
+};
+payloads.set('/data/versions/rank/world/events/0.json.gz',gzipSync(encode(catalog)));
+payloads.set('/data/rank/world/events/128.json.gz',gzipSync(encode([['alice','ZZ',5,false,null,'pending']])));
+payloads.set('/data/users/abc.json.gz',gzipSync(encode([[1,2,3,4,5],['Alice','Bob','alice','bot[bot]','other'],{country:{s:[2,'BR']},commits:{s:[1,0]},events:[0,1,2,3,4]}])));
+let corrupt=false,transparent=false;
+const ctx=vm.createContext({
+    URL,Response,Blob,TextDecoder,DecompressionStream,DOMException,Uint8Array,crypto:webcrypto,
+    document:{currentScript:{src:'https://test.invalid/assets/site.js?v=123'},querySelector:()=>null},
+    fetch:async (u,opts)=>{
+        const url=new URL(u);requests.push({url:url.href,cache:opts.cache});
+        if(!payloads.has(url.pathname))return new Response('',{status:404});
+        let bytes=payloads.get(url.pathname);
+        if(corrupt&&url.pathname.includes('users/'))bytes=gzipSync(encode({unexpected:true}));
+        if(transparent&&url.pathname.startsWith('/data/rank/world/events/'))bytes=encode([['alice','ZZ',5,false,null,'pending']]);
+        return new Response(bytes);
+    }
+});
+vm.runInContext(program,ctx);
+ctx.setManifest(m);
+const {get,cached,profileRows,rankingRows,versionGroup}=ctx.api;
+assert.equal(versionGroup('rank/world/events/128.json'),'rank/world/events/0');
+assert.equal(versionGroup('rank/world/events/129.json'),'rank/world/events/1');
+assert.equal(versionGroup('users/abcd.json'),'users/ab');
+const rows=await get('rank/world/events/128.json');
+assert.equal(rows[0][0],'alice');
+assert.equal(requests.length,2);
+assert.ok(requests.every(r=>r.cache==='force-cache'));
+const firstUrl=requests.at(-1).url;
+ctx.setManifest({...m,generated_at:'second'});
+transparent=true;
+await get('rank/world/events/128.json');
+assert.equal(requests.at(-1).url,firstUrl,'Identical asset URL across publication timestamps');
+assert.equal(requests.at(-1).cache,'force-cache');
+const shard=await cached('users/abc.json');
+const matches=profileRows(shard,'alice');
+assert.equal(matches.length,2);
+assert.equal(matches[0].id,1);
+assert.equal(matches[0].commits,0);
+assert.equal(matches[1].commits,null);
+assert.equal(matches[1].events,2);
+assert.equal(profileRows(shard,'bob')[0].country,'BR');
+assert.equal(profileRows(shard,'bot[bot]')[0].events,3);
+assert.equal(profileRows(shard,'other')[0].country,'ZZ');
+const before=requests.length;
+await cached('users/abc.json');
+assert.equal(requests.length,before,'Repeated profile searches reuse bounded in-memory cache');
+await assert.rejects(get('users/abd.json'),/HTTP 404/);
+assert.equal(requests.length,before,'Absent shard not fetched');
+corrupt=true;
+await assert.rejects(get('users/abc.json'),/Dataset version changed/);
+assert.equal(requests.at(-1).cache,'reload','Hash mismatch retries origin once');
+corrupt=false;
+payloads.delete('/data/users/abc.json.gz');
+await assert.rejects(get('users/abc.json'),/Dataset version changed/);
+ctx.setManifest({schema:5,compression:'gzip',generated_at:'old'});
+payloads.set('/data/users/abc.json.gz',gzipSync(encode([{id:1,login:'Alice',commits:0}])));
+assert.equal(profileRows(await get('users/abc.json'),'alice')[0].commits,0);
+assert.ok(requests.at(-1).url.endsWith('?v=old'),'Legacy data remains readable');
+console.log('Browser tests passed: sparse profiles, version catalogs, stable cache, gzip, mismatch rejection, legacy compatibility.');

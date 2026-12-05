@@ -31,6 +31,7 @@ jobs:
       - run: composer test
       - run: composer build
       - run: node --check source/assets/site.js
+      - run: node tests/browser.mjs
   prepare:
     if: github.event_name != 'pull_request'
     needs: validate
