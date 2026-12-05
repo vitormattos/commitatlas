@@ -70,6 +70,7 @@ final class Exporter
             'archive_quality'=>[
                 'historical_source_gap_possible'=>true,
                 'legacy_hours_after_mirror_start'=>(int)$pdo->query("SELECT COUNT(*) FROM hours WHERE source='gharchive' AND hour>=".$pdo->quote(Archive::OPENDIGGER_START))->fetchColumn(),
+                'reconciled_hours'=>(int)$pdo->query('SELECT COUNT(*) FROM archive_reconciliations')->fetchColumn(),
                 'raw_archives_retained'=>false,
                 'cross_hour_deduplication'=>false,
                 'metrics_are_github_contribution_samples'=>true,
@@ -122,7 +123,7 @@ final class Exporter
         }
         if($bucket!==null)$this->json("$dir/users/$bucket.json",$records);
         // The manifest and coverage remain ordinary JSON and document every source/checksum.
-        $this->json("$dir/coverage.json",$pdo->query('SELECT h.*,s.raw_lines,s.invalid,s.duplicates FROM hours h LEFT JOIN archive_stats s ON s.hour=h.hour ORDER BY h.hour')->fetchAll(),false);
+        $this->json("$dir/coverage.json",$pdo->query('SELECT h.*,s.raw_lines,s.invalid,s.duplicates,r.original_sha256,r.original_events,r.original_bytes,r.mirror_sha256,r.mirror_events,r.mirror_bytes,r.reconciled_at FROM hours h LEFT JOIN archive_stats s ON s.hour=h.hour LEFT JOIN archive_reconciliations r ON r.hour=h.hour ORDER BY h.hour')->fetchAll(),false);
         $manifest['export']=['files'=>$this->files+1,'payload_bytes'=>$this->bytes,'elapsed_seconds'=>round(microtime(true)-$started,2)];
         $this->json("$dir/manifest.json",$manifest,false);
         return $manifest;

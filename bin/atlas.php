@@ -3,7 +3,7 @@ declare(strict_types=1);
 
 require dirname(__DIR__) . '/vendor/autoload.php';
 
-use CommitAtlas\{Archive,ArchiveRunner,BulkImport,Database,Delta,Exporter,GitHub,Http};
+use CommitAtlas\{Archive,ArchiveRunner,BulkImport,Database,Delta,Exporter,GitHub,Http,Reconcile};
 
 date_default_timezone_set('UTC');
 $root = dirname(__DIR__);
@@ -38,6 +38,12 @@ try {
             $targets=json_decode(file_get_contents($argv[2]??''),true,512,JSON_THROW_ON_ERROR);
             if(!is_array($targets)||!array_is_list($targets))throw new RuntimeException('Invalid archive plan');
             echo json_encode(ArchiveRunner::run($db,$archive,$targets,max(1,(int)($argv[3]??600))),JSON_THROW_ON_ERROR)."\n";
+            break;
+        case 'prepare-repair':
+            echo json_encode(Reconcile::prepare($db,$argv[2]??throw new RuntimeException('Repair directory required')),JSON_THROW_ON_ERROR)."\n";
+            break;
+        case 'apply-repair':
+            echo json_encode(Reconcile::apply($db,$argv[2]??throw new RuntimeException('Repair directory required')),JSON_THROW_ON_ERROR)."\n";
             break;
         case 'plan':
             echo json_encode(Delta::plan($db,$argv[2]??throw new RuntimeException('Plan path required')),JSON_THROW_ON_ERROR)."\n";

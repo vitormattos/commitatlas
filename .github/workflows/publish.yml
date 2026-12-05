@@ -73,6 +73,8 @@ jobs:
     needs: prepare
     runs-on: ubuntu-latest
     timeout-minutes: 40
+    outputs:
+      repair_ready: ${{ steps.repair.outputs.ready == 'true' && steps.repair_upload.outcome == 'success' }}
     permissions:
       contents: read
       actions: read
@@ -112,6 +114,24 @@ jobs:
         with:
           name: atlas-delta
           path: state/delta.sqlite
+          retention-days: 1
+          overwrite: true
+          if-no-files-found: error
+      - name: Prepare verified legacy archive reconciliation
+        id: repair
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          php -d memory_limit=512M bin/atlas.php prepare-repair state/repair > state/repair-result.json
+          cat state/repair-result.json
+          echo "ready=$(jq -r '.ready' state/repair-result.json)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        id: repair_upload
+        if: steps.repair.outputs.ready == 'true'
+        continue-on-error: true
+        with:
+          name: atlas-repair
+          path: state/repair/
           retention-days: 1
           overwrite: true
           if-no-files-found: error
@@ -184,6 +204,16 @@ jobs:
       - name: Merge nonoverlapping archive hours transactionally
         if: needs.archive.result == 'success'
         run: php -d memory_limit=512M bin/atlas.php merge-delta state/delta.sqlite
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        if: needs.archive.outputs.repair_ready == 'true'
+        continue-on-error: true
+        id: repair_download
+        with:
+          name: atlas-repair
+          path: state/repair
+      - name: Reconcile verified legacy archive
+        if: needs.archive.outputs.repair_ready == 'true' && steps.repair_download.outcome == 'success'
+        run: php -d memory_limit=512M bin/atlas.php apply-repair state/repair || echo "::warning::Reconciliation rejected; preserving original data"
       - name: Check the combined checkpoint
         run: |
           test -s state/atlas.sqlite

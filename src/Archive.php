@@ -97,31 +97,45 @@ final class Archive
             throw new RuntimeException('Cannot create download');
         }
         try {
-            $date = new DateTimeImmutable($hour, new DateTimeZone('UTC'));
-            $name = $date->format('Y-m-d-G');
             $source=self::sourceFor($hour);
-            $base=$source==='opendigger'?'https://gharchive.open-digger.net/':'https://data.gharchive.org/';
-            $manifest=null;
-            if($source==='opendigger'){
-                $r=$this->http->request($base.$name.'.manifest.json');
-                if($r['status']!==200)throw new RuntimeException('Archive manifest HTTP '.$r['status']);
-                $manifest=json_decode($r['body'],true,512,JSON_THROW_ON_ERROR);
-                if(($manifest['hour_utc']??null)!==$name || !is_int($manifest['compressed_bytes']??null)
-                    || $manifest['compressed_bytes']<=0 || $manifest['compressed_bytes']>2_000_000_000
-                    || !is_int($manifest['event_count']??null) || $manifest['event_count']<=0
-                    || !preg_match('/^[a-f0-9]{64}$/D',$manifest['sha256']??'')){
-                    throw new RuntimeException('Invalid archive manifest');
-                }
-            }
-            $r=$this->http->request($base.$name.'.json.gz',null,$file);
-            if($r['status']!==200)throw new RuntimeException('Archive HTTP '.$r['status']);
+            $manifest=$this->fetch($hour,$source,$file);
             return $this->ingest($hour,$source,$file,$manifest);
         } finally {
             unlink($file);
         }
     }
 
-    public function ingest(string $hour,string $source,string $file,?array $manifest=null): int
+    public function fetch(string $hour,string $source,string $file): ?array
+    {
+        if(!in_array($source,['gharchive','opendigger'],true))throw new RuntimeException('Invalid archive source');
+        $date=new DateTimeImmutable($hour,new DateTimeZone('UTC'));
+        $name=$date->format('Y-m-d-G');
+        $base=$source==='opendigger'?'https://gharchive.open-digger.net/':'https://data.gharchive.org/';
+        $manifest=null;
+        if($source==='opendigger'){
+            $r=$this->http->request($base.$name.'.manifest.json');
+            if($r['status']!==200)throw new RuntimeException('Archive manifest HTTP '.$r['status']);
+            $manifest=json_decode($r['body'],true,512,JSON_THROW_ON_ERROR);
+            if(!self::validManifest($manifest,$date)){
+                throw new RuntimeException('Invalid archive manifest');
+            }
+        }
+        $r=$this->http->request($base.$name.'.json.gz',null,$file);
+        if($r['status']!==200)throw new RuntimeException('Archive HTTP '.$r['status']);
+        return $manifest;
+    }
+
+    public static function validManifest(mixed $manifest,DateTimeImmutable $date): bool
+    {
+        return is_array($manifest)
+            && in_array($manifest['hour_utc']??null,[$date->format('Y-m-d-H'),$date->format('Y-m-d-G')],true)
+            && is_int($manifest['compressed_bytes']??null)
+            && $manifest['compressed_bytes']>0 && $manifest['compressed_bytes']<=2_000_000_000
+            && is_int($manifest['event_count']??null) && $manifest['event_count']>0
+            && is_string($manifest['sha256']??null) && preg_match('/^[a-f0-9]{64}$/D',$manifest['sha256'])===1;
+    }
+
+    public function ingest(string $hour,string $source,string $file,?array $manifest=null,bool $legacy=false): int
     {
         if ($this->hasHour($hour)) {
             return 0;
@@ -166,7 +180,7 @@ final class Archive
                 $action=$event['payload']['action']??'';
                 $eventId=$event['id']??null;
                 // Composite event identity avoids known historical ID collisions; fall back to the record itself.
-                $fingerprint=hash('xxh128',is_scalar($eventId)?implode('|',[$eventId,$id,$type,$created,$action]):$line,true);
+                $fingerprint=hash('xxh128',!$legacy && is_scalar($eventId)?implode('|',[$eventId,$id,$type,$created,$action]):$line,true);
                 $insert->bindValue(1,$fingerprint,PDO::PARAM_LOB);
                 $insert->bindValue(2,$id,PDO::PARAM_INT);
                 $insert->bindValue(3,$login);

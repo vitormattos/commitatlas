@@ -17,7 +17,7 @@ final class Delta
         // The archive worker only needs these small tables. Do not transport the actor history.
         $plan->pdo->beginTransaction();
         try{
-            foreach(['hours','archive_failures','suppressed'] as $table){
+            foreach(['hours','archive_stats','archive_failures','suppressed'] as $table){
                 $read=$base->pdo->query('SELECT * FROM '.$table);
                 $insert=null;
                 while($row=$read->fetch()){

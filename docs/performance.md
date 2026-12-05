@@ -114,3 +114,38 @@ rebuild without double-counting or silently discarding previously captured
 events. Neither archive guarantees a complete event stream, and the collector
 does not claim exact cross-hour deduplication. GitHub contribution samples and
 observed archive events are distinct.
+
+
+### Legacy source reconciliation and manifest fix
+
+The first six GH Archive hours imported after the OpenDigger start date were
+ingested using the original raw-record deduplication algorithm. Reconciliation
+prepares one bounded repair per cycle: redownload the original and verify its
+recorded size and SHA-256; reproduce its counts with the legacy algorithm; fetch
+the mirror and validate its manifest; build a union of the two streams using
+the current composite event identity. Concatenated gzip members avoid
+decompression and recompression. The publisher verifies the original checkpoint
+again, refuses any loss of prior per-account/day counts, subtracts only the
+reproduced original counts, applies the union and refreshes affected rolling
+totals in a transaction. The original and mirror checksums remain in coverage
+metadata. Other hours and GitHub samples are preserved. If upstream data changed,
+the repair is rejected and the old checkpoint remains intact. The selected
+legacy hour rotates across cycles, so one rejected repair need not block others.
+
+OpenDigger URL filenames use unpadded hours, but its manifests use padded hours.
+Six downloads in full cycle 47547884078 failed on this mismatch. Validation now
+accepts either exact representation of the requested UTC hour, preserving size,
+SHA-256 and line-count verification.
+
+Live test against a verified copy of run 47547042565, 2026-12-05
+13:00 UTC: reproduced all 7,920 original events and verified both source
+checksums. The OpenDigger file contained 666,134 lines; the deduplicated union
+contained 668,395 events. The reconstructed database retained all 724 existing
+GraphQL samples and passed SQLite quick_check. The test added a gzip member
+containing a newline when the original archive's final record had no delimiter.
+This is a source-specific repair, not a promise of complete capture.
+
+Split-field fallback now continues fetching the remaining independent scalars
+when one scalar is unavailable but the immutable account ID is verified.
+Successful fields remain cached for that exact window. The fallback observes
+rate-limit responses and is included in query-count and latency telemetry.

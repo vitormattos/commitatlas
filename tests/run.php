@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
 require dirname(__DIR__).'/vendor/autoload.php';
-use CommitAtlas\{Archive,ArchiveRunner,BulkImport,Country,Database,Delta,Exporter,GitHub,GitHubApi,Http};
+use CommitAtlas\{Archive,ArchiveRunner,BulkImport,Country,Database,Delta,Exporter,GitHub,GitHubApi,Http,Reconcile};
 function check(bool $value,string $message):void { if(!$value)throw new RuntimeException($message); }
 $db=new Database(':memory:');
 $archive=new Archive($db,new Http());
@@ -23,6 +23,42 @@ try {
     $bad=$dir.'/bad.gz';file_put_contents($bad,'broken');
     try{$archive->ingest('2000-01-01T00:00:00Z','fixture',$bad);throw new LogicException('Truncated archive accepted');}catch(RuntimeException){}
     check(!$archive->hasHour('2000-01-01T00:00:00Z'),'No false checkpoint');
+    $manifestDate=new DateTimeImmutable('2026-12-05T07:00:00Z');
+    $validManifest=['hour_utc'=>'2026-12-05-07','compressed_bytes'=>413249760,'event_count'=>629740,'sha256'=>str_repeat('a',64)];
+    check(Archive::validManifest($validManifest,$manifestDate),'OpenDigger zero-padded hour accepted');
+    $validManifest['hour_utc']='2026-12-05-7';
+    check(Archive::validManifest($validManifest,$manifestDate),'Unpadded hour accepted');
+    $validManifest['hour_utc']='2026-12-05-08';
+    check(!Archive::validManifest($validManifest,$manifestDate),'Wrong hour rejected');
+    // Reconstruct a legacy hour exactly, then union it with a richer source.
+    $repairBase=new Database(':memory:');
+    $repairHour='2026-12-05T08:00:00Z';
+    $original=$dir.'/original.gz';
+    $mirror=$dir.'/mirror.gz';
+    $event=static fn(int $eid,int $id,string $type)=>json_encode(['id'=>(string)$eid,'actor'=>['id'=>$id,'login'=>'repair-'.$id],'created_at'=>$date,'type'=>$type,'payload'=>['action'=>'opened']])."\n";
+    $f=gzopen($original,'wb');gzwrite($f,$event(1,11,'PushEvent'));gzwrite($f,rtrim($event(2,12,'IssuesEvent'),"\n"));gzclose($f);
+    $f=gzopen($mirror,'wb');gzwrite($f,$event(1,11,'PushEvent'));gzwrite($f,$event(3,11,'PullRequestEvent'));gzwrite($f,$event(4,13,'PushEvent'));gzclose($f);
+    $oldArchive=new Archive($repairBase,new Http());
+    $oldArchive->ingest($repairHour,'gharchive',$original,null,true);
+    $repairBase->pdo->prepare('DELETE FROM archive_stats WHERE hour=?')->execute([$repairHour]);
+    // Another hour must remain unchanged, including the same actor/day.
+    $oldArchive->ingest('2026-12-05T09:00:00Z','gharchive',$original);
+    $repairBase->pdo->exec("UPDATE actors SET commits=999,metrics_at='2026-12-05' WHERE id=11");
+    $meta=Reconcile::next($repairBase);
+    check($meta!==null && $meta['hour']===$repairHour,'Only original legacy hours selected');
+    $repairDir=$dir.'/repair';mkdir($repairDir);
+    $mirrorManifest=['sha256'=>hash_file('sha256',$mirror),'compressed_bytes'=>filesize($mirror),'event_count'=>3];
+    $prepared=Reconcile::prepareFiles($repairBase,$meta,$repairDir,$original,$mirror,$mirrorManifest);
+    check($prepared['union_events']===4,'Mirror overlap deduplicated and original-only event retained');
+    $applied=Reconcile::apply($repairBase,$repairDir);
+    check($applied['reconciled'] && $applied['original_events']===2,'Legacy hour replaced transactionally');
+    check((int)$repairBase->pdo->query('SELECT SUM(events) FROM daily')->fetchColumn()===6,'Other hours and all union events preserved');
+    check((int)$repairBase->pdo->query('SELECT SUM(events) FROM rolling')->fetchColumn()===6,'Rolling counts reconciled');
+    check((int)$repairBase->pdo->query('SELECT commits FROM actors WHERE id=11')->fetchColumn()===999,'GraphQL metrics preserved');
+    check((int)$repairBase->pdo->query('SELECT COUNT(*) FROM archive_reconciliations')->fetchColumn()===1,'Both original source checksums retained');
+    check(Reconcile::next($repairBase)===null,'Repaired hour excluded from future repair');
+    try{Reconcile::apply($repairBase,$repairDir);throw new LogicException('Replay accepted');}catch(RuntimeException){}
+    check((int)$repairBase->pdo->query('SELECT SUM(events) FROM daily')->fetchColumn()===6,'Replay cannot double-count');
     $gapDb=new Database(':memory:');
     $gapArchive=new Archive($gapDb,new Http());
     $latest=new DateTimeImmutable('2026-01-04T12:00:00Z');
@@ -129,6 +165,32 @@ try {
     check($partStats['updated']===1 && $partStats['cached_fields_reused']===1 && $partial->calls===2,'Only missing fields fetched on next cycle');
     check((int)$partDb->pdo->query('SELECT contributions FROM actors WHERE id=99')->fetchColumn()===145,'Exact public metric reconstructed in same window');
     check((int)$partDb->pdo->query('SELECT COUNT(*) FROM metric_parts')->fetchColumn()===0,'Complete metric clears partial cache');
+    $fallbackDb=new Database(':memory:');
+    $fallbackDb->actorStatement()->execute(['id'=>200,'login'=>'fallback','bot'=>0,'seen'=>$date,'source'=>'fixture']);
+    $fallbackDb->pdo->exec('UPDATE actors SET failures=1,next_attempt=0 WHERE id=200');
+    $fallback=new class implements GitHubApi {
+        public array $queries=[];
+        public function github(string $path,?array $body=null):array{
+            if($path==='user/200')return ['id'=>200,'login'=>'fallback','location'=>'Brazil','type'=>'User'];
+            $query=$body['query'];$this->queries[]=$query;
+            if(str_contains($query,'u200:user')){
+                if(count($this->queries)>1){
+                    check(!str_contains($query,'restrictedContributionsCount')&&!str_contains($query,'contributionCalendar'),'Fallback must reuse both successful fields');
+                    return ['data'=>['u200'=>['databaseId'=>200,'login'=>'fallback','location'=>'Brazil','contributionsCollection'=>['totalCommitContributions'=>123]],'rateLimit'=>['remaining'=>100]]];
+                }
+                return ['data'=>['u200'=>null,'rateLimit'=>['remaining'=>100]]];
+            }
+            $c=str_contains($query,'totalCommitContributions')?['totalCommitContributions'=>null]:(str_contains($query,'restrictedContributionsCount')?['restrictedContributionsCount'=>5]:['contributionCalendar'=>['totalContributions'=>150]]);
+            return ['data'=>['user'=>['databaseId'=>200,'contributionsCollection'=>$c]]];
+        }
+    };
+    $fs=(new GitHub($fallbackDb,$fallback))->refresh(1,20);
+    check($fs['deferred']===1 && $fs['graphql_requests']===4,'Failed scalar does not block other independent scalar queries');
+    $cached=$fallbackDb->pdo->query('SELECT commits,restricted,calendar FROM metric_parts WHERE actor_id=200')->fetch();
+    check($cached['commits']===null && (int)$cached['restricted']===5 && (int)$cached['calendar']===150,'Successful fallback fields survive failed scalar');
+    $fallbackDb->pdo->exec('UPDATE actors SET next_attempt=0 WHERE id=200');
+    $fs=(new GitHub($fallbackDb,$fallback))->refresh(1,20);
+    check($fs['updated']===1 && $fs['cached_fields_reused']===2,'Only failed field is needed on next retry');
     $mergeBase=new Database(':memory:');
     $mergeBase->actorStatement()->execute(['id'=>1,'login'=>'old','bot'=>0,'seen'=>'1970-01-01T00:00:00Z','source'=>'fixture']);
     $mergeBase->pdo->exec("UPDATE actors SET commits=123,metrics_at='2026-01-01' WHERE id=1");

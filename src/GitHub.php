@@ -22,10 +22,15 @@ final class GitHub
 
     private function query(array $fields): array
     {
+        return $this->queryRaw('query{rateLimit{remaining resetAt} '.implode(' ',$fields).'}');
+    }
+
+    private function queryRaw(string $query): array
+    {
         ++$this->queries;
         $start=microtime(true);
         try {
-            return $this->http->github('graphql',['query'=>'query{rateLimit{remaining resetAt} '.implode(' ',$fields).'}']);
+            return $this->http->github('graphql',['query'=>$query]);
         } finally {
             $this->querySeconds+=microtime(true)-$start;
         }
@@ -373,12 +378,21 @@ SQL);
             $this->cachedFields+=count($counts);
             foreach ($this->missingFields($counts) as $field) {
                 if(time()>=$deadline)return false;
-                $r = $this->http->github('graphql',['query'=>$prefix.$field.'}}}']);
-                $result = $r['data']['user'] ?? null;
-                if ((int) ($result['databaseId'] ?? 0) !== (int) $row['id'] || !is_array($result['contributionsCollection'] ?? null)) {
-                    return false;
+                $r=$this->queryRaw($prefix.$field.'}}}');
+                $result=$r['data']['user']??null;
+                $identityOk=is_array($result)&&(int)($result['databaseId']??0)===(int)$row['id'];
+                if($identityOk && is_array($result['contributionsCollection']??null)){
+                    $counts=$this->retainParts((int)$row['id'],$start,$end,$result['contributionsCollection']);
                 }
-                $counts=$this->retainParts((int)$row['id'],$start,$end,$result['contributionsCollection']);
+                foreach($r['errors']??[] as $error)$this->recordError((string)($error['type']??'UNKNOWN'));
+                if(isset($r['_retry_at']))throw new RateLimit((int)$r['_retry_at']);
+                foreach($r['errors']??[] as $error){
+                    if(($error['type']??'')==='RATE_LIMITED')throw new RateLimit(time()+60);
+                    if(($error['type']??'')==='FORBIDDEN' && empty($error['path']))throw new RuntimeException('GraphQL global permission error');
+                }
+                if(!$identityOk)return false;
+                // A missing scalar does not invalidate other independently obtainable fields.
+                // Continue within the retry budget; retain each validated value immediately.
             }
             if (!$this->validCounts($counts)) {
                 return false;
@@ -392,7 +406,7 @@ SQL);
             }
             throw $e;
         } catch (\Throwable $e) {
-            if (preg_match('/HTTP (401|403|429)/', $e->getMessage())) {
+            if (preg_match('/HTTP (401|403|429)|GraphQL global permission error/', $e->getMessage())) {
                 throw $e;
             }
             return false;

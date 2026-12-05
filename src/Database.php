@@ -54,6 +54,13 @@ CREATE TABLE IF NOT EXISTS archive_stats (
     hour TEXT PRIMARY KEY REFERENCES hours(hour) ON DELETE CASCADE,
     raw_lines INTEGER NOT NULL, invalid INTEGER NOT NULL, duplicates INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS archive_reconciliations (
+    hour TEXT PRIMARY KEY REFERENCES hours(hour) ON DELETE CASCADE,
+    original_sha256 TEXT NOT NULL, original_events INTEGER NOT NULL,
+    original_bytes INTEGER NOT NULL, mirror_sha256 TEXT NOT NULL,
+    mirror_events INTEGER NOT NULL, mirror_bytes INTEGER NOT NULL,
+    reconciled_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS archive_failures (
     hour TEXT PRIMARY KEY, failures INTEGER NOT NULL, next_attempt INTEGER NOT NULL
 );
