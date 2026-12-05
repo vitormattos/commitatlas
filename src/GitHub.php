@@ -160,16 +160,30 @@ SQL);
         $pdo = $this->db->pdo;
         $cutoff = gmdate('Y-m-d\TH:i:s\Z', time()-7*86400);
         $pdo->prepare('DELETE FROM metric_parts WHERE window_end<?')->execute([$cutoff]);
-        $condition = 'next_attempt <= ' . time() . ' AND (metrics_at IS NULL OR COALESCE(window_end,metrics_at) < ' . $pdo->quote($cutoff) . ')';
+        $now=time();
+        $end7=$pdo->quote(gmdate('Y-m-d\\TH:i:s\\Z',$now-7*86400));
+        $end30=$pdo->quote(gmdate('Y-m-d\\TH:i:s\\Z',$now-30*86400));
+        $end90=$pdo->quote(gmdate('Y-m-d\\TH:i:s\\Z',$now-90*86400));
+        $sample='COALESCE(window_end,metrics_at)';
+        // New accounts get the majority of the work. A complete annual sample is
+        // never requested again for the same window. Observed activity accelerates
+        // refresh, but absence of an event is not evidence of no GitHub activity.
+        $due="(metrics_at IS NULL OR ($sample<$end7 AND (seen_at>$sample OR (COALESCE(all_contributions,0)>0 AND $sample<$end30) OR $sample<$end90)))";
+        $condition='next_attempt <= '.$now.' AND '.$due;
         $retryLimit=max(1,(int)ceil($limit*0.20));
         $retryRows=$pdo->query('SELECT id,login,bot,failures FROM actors WHERE '.$condition.' AND failures>0 ORDER BY next_attempt,id LIMIT '.$limit)->fetchAll();
         $normalLimit=$retryRows ? max(0,$limit-$retryLimit) : $limit;
         $condition.=' AND failures=0';
-        $select = 'SELECT id,login,bot,failures FROM actors WHERE '.$condition;
-        $recent = $pdo->query($select.' AND metrics_at IS NULL AND seen_at > '.$pdo->quote(gmdate('Y-m-d',time()-7*86400)).' ORDER BY seen_at DESC,id LIMIT '.(int)ceil($normalLimit*0.25))->fetchAll();
-        $active = $pdo->query('SELECT a.id,a.login,a.bot,a.failures FROM rolling r JOIN actors a ON a.id=r.actor_id WHERE a.next_attempt <= '.time().' AND a.failures=0 AND a.metrics_at IS NULL ORDER BY r.score DESC,r.actor_id LIMIT '.(int)ceil($normalLimit*0.30))->fetchAll();
-        $stale = $pdo->query($select.' AND metrics_at IS NOT NULL ORDER BY metrics_at,id LIMIT '.(int)ceil($normalLimit*0.20))->fetchAll();
-        $old = $pdo->query($select." ORDER BY COALESCE(metrics_at,''),id LIMIT ".$normalLimit)->fetchAll();
+        $select='SELECT id,login,bot,failures FROM actors WHERE '.$condition;
+        $recent=$pdo->query($select.' AND metrics_at IS NULL AND seen_at > '.$pdo->quote(gmdate('Y-m-d',$now-7*86400))." AND seen_at>'1970-01-01T00:00:00Z' ORDER BY seen_at DESC,id LIMIT ".(int)ceil($normalLimit*0.25))->fetchAll();
+        $active=$pdo->query('SELECT a.id,a.login,a.bot,a.failures FROM rolling r JOIN actors a ON a.id=r.actor_id WHERE a.next_attempt <= '.$now.' AND a.failures=0 AND a.metrics_at IS NULL ORDER BY r.score DESC,r.actor_id LIMIT '.(int)ceil($normalLimit*0.30))->fetchAll();
+        $stale=$pdo->query($select.' AND metrics_at IS NOT NULL ORDER BY metrics_at,id LIMIT '.(int)ceil($normalLimit*0.10))->fetchAll();
+        // Avoid sorting the entire unmeasured population by COALESCE(metrics_at).
+        $old=$pdo->query($select.' AND metrics_at IS NULL ORDER BY id LIMIT '.$normalLimit)->fetchAll();
+        if(count($old)<$normalLimit){
+            $extra=$pdo->query($select.' AND metrics_at IS NOT NULL ORDER BY metrics_at,id LIMIT '.$normalLimit)->fetchAll();
+            $stale=array_slice($extra,0,$normalLimit);
+        }
         // Round-robin, not concatenation: even a short cycle services every nonempty tier.
         $rows=[];
         $queues=[$recent,$active,$stale,$old];
@@ -431,8 +445,6 @@ SQL);
         try {
             $s = $pdo->prepare('UPDATE actors SET login=?,country=?,profile_at=?,metrics_at=?,next_attempt=0,failures=0,commits=?,contributions=?,all_contributions=?,status=?,window_start=?,window_end=? WHERE id=?');
             $s->execute([$user['login'],Country::resolve($user['location'] ?? null),$now,$now,$commits,$public,$all,'ok',$start,$end,$row['id']]);
-            $s = $pdo->prepare('INSERT INTO snapshots VALUES (?,?,?,?,?,?,?) ON CONFLICT(actor_id,day) DO UPDATE SET commits=excluded.commits,contributions=excluded.contributions,all_contributions=excluded.all_contributions,window_start=excluded.window_start,window_end=excluded.window_end');
-            $s->execute([$row['id'],substr($now,0,10),$commits,$public,$all,$start,$end]);
             $pdo->prepare('DELETE FROM metric_parts WHERE actor_id=?')->execute([$row['id']]);
             $pdo->commit();
         } catch (\Throwable $e) {

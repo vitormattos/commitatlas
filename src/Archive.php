@@ -190,7 +190,7 @@ final class Archive
                 $insert->bindValue(7,(int)($type==='PushEvent'),PDO::PARAM_INT);
                 $insert->bindValue(8,(int)($type==='PullRequestEvent' && $action==='opened'),PDO::PARAM_INT);
                 $insert->bindValue(9,(int)($type==='IssuesEvent' && $action==='opened'),PDO::PARAM_INT);
-                $insert->bindValue(10,(int)($type==='PullRequestReviewEvent' && $action==='submitted'),PDO::PARAM_INT);
+                $insert->bindValue(10,(int)($type==='PullRequestReviewEvent' && ($action==='submitted'||(!$legacy && $action==='created'))),PDO::PARAM_INT);
                 $insert->execute();
                 $total+=$insert->rowCount();
             }
@@ -225,6 +225,7 @@ pushes=pushes+excluded.pushes,prs=prs+excluded.prs,issues=issues+excluded.issues
 SQL);
             $rolling->execute([$this->db->meta('rolling_start')]);
             $pdo->prepare('INSERT INTO hours VALUES (?,?,?,?,?)')->execute([$hour,$source,$total,$bytes,$sha]);
+            if(!$legacy)$pdo->prepare('INSERT INTO review_hours VALUES (?)')->execute([$hour]);
             $pdo->prepare('DELETE FROM archive_failures WHERE hour=?')->execute([$hour]);
             $pdo->prepare('INSERT INTO archive_stats VALUES (?,?,?,?) ON CONFLICT(hour) DO UPDATE SET raw_lines=excluded.raw_lines,invalid=excluded.invalid,duplicates=excluded.duplicates')->execute([$hour,$lines,$invalid,$lines-$invalid-$total]);
             $pdo->commit();

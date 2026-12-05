@@ -18,6 +18,8 @@ final class Exporter
         'issues'=>'Observed issues opened',
         'reviews'=>'Observed PR reviews submitted',
     ];
+    // Store identical zero-valued rows once per region.
+    private const SHARED_ZEROS=['pushes'=>1,'prs'=>2,'issues'=>4,'reviews'=>8];
     private int $files=0;
     private int $bytes=0;
 
@@ -57,10 +59,11 @@ final class Exporter
         $prefix=$accounts<500000?2:($accounts<8000000?3:4);
         $floor=$pdo->quote($start.'T00:00:00Z');
         $manifest=[
-            'schema'=>3,'compression'=>$this->compress?'gzip':'none','profile_prefix'=>$prefix,
+            'schema'=>4,'zero_masks'=>self::SHARED_ZEROS,'compression'=>$this->compress?'gzip':'none','profile_prefix'=>$prefix,
             'generated_at'=>gmdate('Y-m-d\TH:i:s\Z'),'page_size'=>self::PAGE_SIZE,'chunk_size'=>self::CHUNK_SIZE,
             'window_start'=>$start,'accounts'=>$accounts,
             'metrics_known'=>(int)$pdo->query('SELECT COUNT(commits) FROM ranking')->fetchColumn(),
+            'refresh_policy_days'=>['recent_observed_activity'=>7,'nonzero_without_observed_activity'=>30,'zero_without_observed_activity'=>90],
             'metrics_fresh'=>(int)$pdo->query('SELECT COUNT(*) FROM ranking WHERE COALESCE(window_end,metrics_at)>='.$pdo->quote(gmdate('Y-m-d\TH:i:s\Z',time()-7*86400)))->fetchColumn(),
             'profiles_checked'=>(int)$pdo->query('SELECT COUNT(profile_at) FROM actors')->fetchColumn(),
             'rest_cursor'=>(int)$this->db->meta('users_since','0'),
@@ -71,6 +74,8 @@ final class Exporter
                 'historical_source_gap_possible'=>true,
                 'legacy_hours_after_mirror_start'=>(int)$pdo->query("SELECT COUNT(*) FROM hours WHERE source='gharchive' AND hour>=".$pdo->quote(Archive::OPENDIGGER_START))->fetchColumn(),
                 'reconciled_hours'=>(int)$pdo->query('SELECT COUNT(*) FROM archive_reconciliations')->fetchColumn(),
+                'review_hours_corrected'=>(int)$pdo->query('SELECT COUNT(*) FROM review_hours WHERE hour>='.$floor)->fetchColumn(),
+                'review_hours_pending'=>(int)$pdo->query('SELECT COUNT(*) FROM hours h WHERE h.hour>='.$floor.' AND NOT EXISTS (SELECT 1 FROM review_hours r WHERE r.hour=h.hour)')->fetchColumn(),
                 'raw_archives_retained'=>false,
                 'cross_hour_deduplication'=>false,
                 'metrics_are_github_contribution_samples'=>true,
@@ -91,7 +96,8 @@ final class Exporter
         foreach(self::METRICS as $metric=>$name){
             $buffers=[];$pages=[];$counts=[];
             foreach($regions as $region=>$label){$buffers[$region]=[];$pages[$region]=0;$counts[$region]=0;}
-            $stmt=$pdo->query("SELECT login,country,$metric AS value,bot,metrics_at,status FROM ranking WHERE $metric IS NOT NULL ORDER BY $metric DESC,login COLLATE NOCASE,id");
+            $where=isset(self::SHARED_ZEROS[$metric])?"$metric>0":"$metric IS NOT NULL";
+            $stmt=$pdo->query("SELECT login,country,$metric AS value,bot,metrics_at,status FROM ranking WHERE $where ORDER BY $metric DESC,login COLLATE NOCASE,id");
             while($row=$stmt->fetch()){
                 $record=[$row['login'],$row['country'],(int)$row['value'],(bool)$row['bot'],$row['metrics_at'],$row['status']];
                 foreach(['world',$row['country']] as $region){
@@ -105,9 +111,10 @@ final class Exporter
             }
             foreach($regions as $region=>$label){
                 if($buffers[$region])$this->json("$dir/rank/$region/$metric/".(++$pages[$region]).'.json',$buffers[$region]);
-                $manifest['regions'][$region]['metrics'][$metric]=['count'=>$counts[$region],'pages'=>(int)ceil($counts[$region]/self::PAGE_SIZE),'chunks'=>$pages[$region]];
+                $manifest['regions'][$region]['metrics'][$metric]=['count'=>$counts[$region],'pages'=>(int)ceil($counts[$region]/self::PAGE_SIZE),'chunks'=>$pages[$region],'positive_count'=>$counts[$region],'zero_count'=>0];
             }
         }
+        $this->writeSharedZeros($dir,$pdo,$regions,$manifest);
         // Grow the number of lookup shards with the index; fetch only one shard per search.
         $pdo->sqliteCreateFunction('login_bucket',static fn(string $login):string=>substr(hash('sha256',strtolower($login)),0,$prefix),1);
         $stmt=$pdo->query('SELECT *,login_bucket(login) AS bucket FROM ranking ORDER BY bucket,login COLLATE NOCASE,id');
@@ -118,14 +125,63 @@ final class Exporter
                 $records=[];
             }
             $bucket=$row['bucket'];
-            unset($row['bucket']);
+            unset($row['bucket'],$row['status'],$row['bot']);
             $records[]=$row;
         }
         if($bucket!==null)$this->json("$dir/users/$bucket.json",$records);
         // The manifest and coverage remain ordinary JSON and document every source/checksum.
-        $this->json("$dir/coverage.json",$pdo->query('SELECT h.*,s.raw_lines,s.invalid,s.duplicates,r.original_sha256,r.original_events,r.original_bytes,r.mirror_sha256,r.mirror_events,r.mirror_bytes,r.reconciled_at FROM hours h LEFT JOIN archive_stats s ON s.hour=h.hour LEFT JOIN archive_reconciliations r ON r.hour=h.hour ORDER BY h.hour')->fetchAll(),false);
+        $this->json("$dir/coverage.json",$pdo->query('SELECT h.*,s.raw_lines,s.invalid,s.duplicates,r.original_sha256,r.original_events,r.original_bytes,r.mirror_sha256,r.mirror_events,r.mirror_bytes,r.reconciled_at FROM hours h LEFT JOIN archive_stats s ON s.hour=h.hour LEFT JOIN archive_reconciliations r ON r.hour=h.hour WHERE h.hour>='.$floor.' ORDER BY h.hour')->fetchAll(),false);
         $manifest['export']=['files'=>$this->files+1,'payload_bytes'=>$this->bytes,'elapsed_seconds'=>round(microtime(true)-$started,2)];
         $this->json("$dir/manifest.json",$manifest,false);
         return $manifest;
     }
+    private function writeSharedZeros(string $dir,\PDO $pdo,array $regions,array &$manifest):void
+    {
+        $buffers=[];$chunks=[];$totals=[];$index=[];
+        foreach($regions as $region=>$label){
+            $buffers[$region]=[];$chunks[$region]=0;
+            $totals[$region]=array_fill_keys(array_keys(self::SHARED_ZEROS),0);
+            $index[$region]=array_fill_keys(array_keys(self::SHARED_ZEROS),[]);
+        }
+        $flush=function(string $region) use($dir,&$buffers,&$chunks,&$totals,&$index):void{
+            if(!$buffers[$region])return;
+            $chunk=++$chunks[$region];
+            $counts=array_fill_keys(array_keys(self::SHARED_ZEROS),0);
+            foreach($buffers[$region] as $row){
+                foreach(self::SHARED_ZEROS as $metric=>$bit)if(($row[5]&$bit)!==0)++$counts[$metric];
+            }
+            foreach($counts as $metric=>$n){
+                if($n){
+                    $totals[$region][$metric]+=$n;
+                    $index[$region][$metric][]=[$chunk,$totals[$region][$metric]];
+                }
+            }
+            $this->json("$dir/rank/$region/zero/$chunk.json",$buffers[$region]);
+            $buffers[$region]=[];
+        };
+        // Exactly the same secondary sort as each ordinary zero-valued tail.
+        $stmt=$pdo->query('SELECT login,country,bot,metrics_at,status,pushes,prs,issues,reviews FROM ranking
+            WHERE pushes=0 OR prs=0 OR issues=0 OR reviews=0 ORDER BY login COLLATE NOCASE,id');
+        while($row=$stmt->fetch()){
+            $mask=0;
+            foreach(self::SHARED_ZEROS as $metric=>$bit)if((int)$row[$metric]===0)$mask|=$bit;
+            $record=[$row['login'],$row['country'],(bool)$row['bot'],$row['metrics_at'],$row['status'],$mask];
+            foreach(['world',$row['country']] as $region){
+                $buffers[$region][]=$record;
+                if(count($buffers[$region])===self::CHUNK_SIZE)$flush($region);
+            }
+        }
+        foreach($regions as $region=>$label){
+            $flush($region);
+            if($chunks[$region]>0)$this->json("$dir/rank/$region/zero-index.json",$index[$region]);
+            foreach(self::SHARED_ZEROS as $metric=>$bit){
+                $info=&$manifest['regions'][$region]['metrics'][$metric];
+                $info['zero_count']=$totals[$region][$metric];
+                $info['count']+=$info['zero_count'];
+                $info['pages']=(int)ceil($info['count']/self::PAGE_SIZE);
+                unset($info);
+            }
+        }
+    }
+
 }

@@ -126,13 +126,14 @@ final class Reconcile
                         ON r.actor_id=l.actor_id AND r.day=l.day
                         WHERE r.actor_id IS NULL OR $loss")->fetchColumn();
                     if((int)$lost!==0)throw new RuntimeException('Union would lose previously observed daily metrics');
+                    $floor=$pdo->quote($base->meta('rolling_start'));
                     $negative=implode(' OR ',array_map(static fn($c)=>"m.$c<l.$c",self::COUNTS));
                     $n=$pdo->query("SELECT count(*) FROM legacy.daily l JOIN main.actors a ON a.id=l.actor_id
                         LEFT JOIN main.daily m ON m.actor_id=l.actor_id AND m.day=l.day
-                        WHERE m.actor_id IS NULL OR $negative")->fetchColumn();
+                        WHERE l.day >= $floor AND (m.actor_id IS NULL OR $negative)")->fetchColumn();
                     if((int)$n!==0)throw new RuntimeException('Original daily counts cannot be subtracted safely');
                     $subtract=implode(',',array_map(static fn($c)=>"$c=main.daily.$c-l.$c",self::COUNTS));
-                    $pdo->exec("UPDATE main.daily SET $subtract FROM legacy.daily l WHERE main.daily.actor_id=l.actor_id AND main.daily.day=l.day");
+                    $pdo->exec("UPDATE main.daily SET $subtract FROM legacy.daily l WHERE main.daily.actor_id=l.actor_id AND main.daily.day=l.day AND l.day >= $floor");
                     $pdo->exec('DELETE FROM main.daily WHERE events=0 AND (actor_id,day) IN (SELECT actor_id,day FROM legacy.daily)');
                     // Preserve verified identities and all existing contribution samples.
                     $pdo->exec(<<<'SQL'
@@ -143,13 +144,14 @@ ON CONFLICT(id) DO UPDATE SET
 login=CASE WHEN actors.profile_at IS NULL AND excluded.seen_at>=actors.seen_at THEN excluded.login ELSE actors.login END,
 seen_at=MAX(actors.seen_at,excluded.seen_at),bot=MAX(actors.bot,excluded.bot)
 SQL);
-                    $pdo->exec(<<<'SQL'
+                    $daily=$pdo->prepare(<<<'SQL'
 INSERT INTO main.daily(actor_id,day,events,pushes,prs,issues,reviews)
 SELECT d.actor_id,d.day,d.events,d.pushes,d.prs,d.issues,d.reviews
-FROM replacement.daily d JOIN main.actors a ON a.id=d.actor_id WHERE 1=1
+FROM replacement.daily d JOIN main.actors a ON a.id=d.actor_id WHERE d.day>=?
 ON CONFLICT(actor_id,day) DO UPDATE SET events=events+excluded.events,
 pushes=pushes+excluded.pushes,prs=prs+excluded.prs,issues=issues+excluded.issues,reviews=reviews+excluded.reviews
 SQL);
+                    $daily->execute([$base->meta('rolling_start')]);unset($daily);
                     // Recompute only affected accounts; the global rolling cache is not rebuilt.
                     $pdo->exec('CREATE TEMP TABLE repair_affected(id INTEGER PRIMARY KEY)');
                     $pdo->exec('INSERT OR IGNORE INTO repair_affected SELECT actor_id FROM legacy.daily UNION SELECT actor_id FROM replacement.daily');
@@ -161,6 +163,7 @@ SQL);
                     $pdo->exec('DROP TABLE repair_affected');
                     $pdo->exec("UPDATE main.hours SET source=r.source,events=r.events,bytes=r.bytes,sha256=r.sha256 FROM replacement.hours r WHERE main.hours.hour=r.hour");
                     $pdo->exec('INSERT INTO main.archive_stats SELECT * FROM replacement.archive_stats');
+                    $pdo->exec('INSERT OR IGNORE INTO main.review_hours SELECT * FROM replacement.review_hours');
                     $q=$pdo->prepare('INSERT INTO main.archive_reconciliations VALUES (?,?,?,?,?,?,?,?)');
                     $q->execute([$hour,$meta['original_sha256'],$meta['original_events'],$meta['original_bytes'],$meta['mirror_sha256'],$meta['mirror_events'],$meta['mirror_bytes'],gmdate('Y-m-d\TH:i:s\Z')]);
                     unset($q);

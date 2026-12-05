@@ -24,7 +24,7 @@ Initial pipeline is deliberately bounded per run, not per ranking. GitHub API qu
 
 OpenDigger may produce hundreds of MB per hour; it is now preferred from 2026-09-06. GH Archive is used before that date and remains an explicit alternative, with known capture gaps. For larger coverage, import deduplicated data using a dedicated collector, durable object storage, and partitioned PostgreSQL/ClickHouse or analytical Parquet. Keep static UI on Pages; move JSON shards to object storage with CORS and immutable versioned manifests. Do not work around GitHub rate limits by rotating credentials.
 
-GitHub Pages is limited to 1 GB; the pipeline fails if it exceeds the limit, rather than publishing a clipped list. State artifacts are not durable backups: retain a separate access-controlled store, and enforce removal requests in backups. State checkpoints precede export, so oversized datasets do not discard collection progress. Historic snapshots exist in SQLite; public historical lookup and longitudinal rank reconstruction are future work. The public site publishes the latest snapshot with per-user dates and coverage.
+GitHub Pages is limited to 1 GB; do not silently truncate rankings or provision additional paid storage. This configuration uses the latest two verified GitHub Actions state/plan pairs, with 90-day expiry, and removes merged temporary artifacts. State checkpoints precede export. The public site publishes the latest sample with per-user dates and coverage. Expired daily rows and obsolete GraphQL snapshot history are discarded; current daily totals are required for exact rolling-window expiry. There is no indefinite historical snapshot archive.
 
 ## Further validation
 

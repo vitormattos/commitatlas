@@ -72,9 +72,10 @@ jobs:
   archive:
     needs: prepare
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 50
     outputs:
       repair_ready: ${{ steps.repair.outputs.ready == 'true' && steps.repair_upload.outcome == 'success' }}
+      review_ready: ${{ steps.review.outputs.ready == 'true' && steps.review_upload.outcome == 'success' }}
     permissions:
       contents: read
       actions: read
@@ -119,6 +120,7 @@ jobs:
           if-no-files-found: error
       - name: Prepare verified legacy archive reconciliation
         id: repair
+        timeout-minutes: 5
         continue-on-error: true
         run: |
           set -euo pipefail
@@ -132,6 +134,25 @@ jobs:
         with:
           name: atlas-repair
           path: state/repair/
+          retention-days: 1
+          overwrite: true
+          if-no-files-found: error
+      - name: Prepare one-time review action correction
+        id: review
+        timeout-minutes: 5
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          php -d memory_limit=384M bin/atlas.php prepare-review-repair state/review-repair 2 > state/review-result.json
+          cat state/review-result.json
+          echo "ready=$(jq -r '.prepared > 0' state/review-result.json)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        id: review_upload
+        if: steps.review.outputs.ready == 'true'
+        continue-on-error: true
+        with:
+          name: atlas-review-repair
+          path: state/review-repair/
           retention-days: 1
           overwrite: true
           if-no-files-found: error
@@ -181,6 +202,7 @@ jobs:
       actions: read
     outputs:
       pages_ready: ${{ steps.build.outputs.pages_ready }}
+      checkpoint_ready: ${{ steps.checkpoint.outcome == 'success' && steps.plan_upload.outcome == 'success' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -214,24 +236,38 @@ jobs:
       - name: Reconcile verified legacy archive
         if: needs.archive.outputs.repair_ready == 'true' && steps.repair_download.outcome == 'success'
         run: php -d memory_limit=512M bin/atlas.php apply-repair state/repair || echo "::warning::Reconciliation rejected; preserving original data"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        if: needs.archive.outputs.review_ready == 'true'
+        continue-on-error: true
+        id: review_download
+        with:
+          name: atlas-review-repair
+          path: state/review-repair
+      - name: Apply verified review-only correction
+        if: needs.archive.outputs.review_ready == 'true' && steps.review_download.outcome == 'success'
+        run: php -d memory_limit=384M bin/atlas.php apply-review-repair state/review-repair
+      - name: Compact to current display and resume data
+        run: php -d memory_limit=512M bin/atlas.php compact
       - name: Check the combined checkpoint
         run: |
           test -s state/atlas.sqlite
           php -r '$db=new PDO("sqlite:state/atlas.sqlite"); if($db->query("PRAGMA quick_check")->fetchColumn()!=="ok") exit(1);'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        id: checkpoint
         with:
           name: atlas-state
           path: state/atlas.sqlite
-          retention-days: 7
+          retention-days: 90
           overwrite: true
           if-no-files-found: error
       - name: Prepare compact archive plan for next cycle
         run: php bin/atlas.php plan state/atlas-plan.sqlite
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        id: plan_upload
         with:
           name: atlas-plan
           path: state/atlas-plan.sqlite
-          retention-days: 7
+          retention-days: 90
           overwrite: true
           if-no-files-found: error
       - name: Export all positions with gzip shards
@@ -250,23 +286,12 @@ jobs:
           test -f build_production/assets/site.js
           size=$(du -sb state/public | cut -f1)
           if [ "$size" -ge 900000000 ]; then
-            echo "::warning::Dataset exceeded the Pages budget; the checkpoint is saved. An external data origin is required."
+            echo "::warning::Dataset exceeded the Pages budget; preserving the checkpoint and the previous site. Do not provision external storage."
             echo "pages_ready=false" >> "$GITHUB_OUTPUT"
           else
             mv state/public build_production/data
             echo "pages_ready=true" >> "$GITHUB_OUTPUT"
           fi
-      - name: Preserve oversized complete export
-        if: steps.build.outputs.pages_ready == 'false'
-        run: tar -cf state/atlas-data.tar -C state/public .
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: steps.build.outputs.pages_ready == 'false'
-        with:
-          name: atlas-data
-          path: state/atlas-data.tar
-          retention-days: 1
-          overwrite: true
-          compression-level: 0
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9
         if: steps.build.outputs.pages_ready == 'true'
         with:
@@ -285,3 +310,20 @@ jobs:
     steps:
       - id: deployment
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346
+
+  cleanup:
+    if: ${{ always() && !cancelled() && needs.publish.outputs.checkpoint_ready == 'true' }}
+    needs: [publish, deploy]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Retain only necessary checkpoints and remove merged temporary data
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 bin/prune-artifacts.py

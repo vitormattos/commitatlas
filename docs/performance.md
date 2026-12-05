@@ -27,7 +27,7 @@ Gzip reduced the payload by 84.9%; it does not change membership or rankings. Th
 ## Applied algorithms
 
 1. Use a bounded disk-backed staging table for unique event identities, then grouped SQL upserts. Avoid a PHP hash table for an entire high-volume hour.
-2. Maintain a rolling aggregate per account incrementally; subtract expired dates from the materialized totals without deleting historical daily rows.
+2. Maintain a rolling aggregate per account incrementally; subtract expired dates from the materialized totals before pruning expired daily rows.
 3. Use one stable sort per metric; stream simultaneously into global and regional page buffers. Compress independent pages; grow login hash shards as the index grows.
 4. Adapt GraphQL batch size with additive increase/multiplicative decrease, cap batch size, and avoid concurrent GraphQL requests. Reuse TLS connections. Keep quotas/cooldowns in state. Newly failed aliases enter a separate retry lane. When both lanes have eligible work, reserve roughly 20% of the cycle's time and account budget for retries, with ID-based rename recovery and split-field fallback. Partial successes are committed without recursively blocking new batches.
 5. Use a fair interleaving of recent, high observed activity, older unmeasured and stale accounts. No threshold changes membership.
@@ -86,8 +86,7 @@ window, requests missing fields only and retains successful aliases on a partial
 rate-limit response. High-observed-activity cohorts have separate small batches;
 the remainder uses adaptive batches of 2–32. This is a scheduling heuristic, not
 a filter. Partial fields never become a complete sample without all three
-validated counts. The original seven-day freshness target remains; window_end,
-not merely the query timestamp, determines freshness. The manifest includes
+validated counts. The earlier seven-day universal target was replaced by the age/activity policy below; window_end determines freshness. The manifest includes
 sanitized error categories, cache use, and archive quality indicators.
 
 Schema 3 groups 1,000 ranking rows in one gzip object, keeping the UI page size
@@ -149,3 +148,46 @@ Split-field fallback now continues fetching the remaining independent scalars
 when one scalar is unavailable but the immutable account ID is verified.
 Successful fields remain cached for that exact window. The fallback observes
 rate-limit responses and is included in query-count and latency telemetry.
+
+
+## Minimal GitHub-only checkpoint and publication (2026-12-05)
+
+The user requires no paid infrastructure and no extra retained datasets. Keep
+one current verified state plus its predecessor and the compact plans, solely
+to resume and recover the website. No raw hourly archive or longitudinal
+GraphQL snapshot is kept. Intermediate artifacts are removed once merged;
+state/plan pairs older than the most recent two are pruned after a new
+checkpoint and plan are saved. A 90-day artifact expiry protects against
+temporary interruptions, but is not permanent storage. A previous Pages
+publication remains available if export exceeds the safety budget. No oversized
+duplicate data export is retained. The GitHub Pages capacity limit still
+applies.
+
+An annual sample is reused until its window has aged at least seven days and
+observed activity is newer than that window, or until it is 30 days old for a
+nonzero total or 90 days old for a zero total. A fixed-window partial response
+uses cached fields. These are freshness policies, not claims of unchanged or
+exact present-day counts. Missing observations do not prove inactivity; an
+annual total cannot be exactly rolled forward from that scalar alone. All
+sample dates and the policy are exposed in the manifest.
+
+Schema 4 shares alphabetically sorted zero rows across the four archive
+rankings pushes, PRs, issues and reviews. Bitmasks and cumulative indexes
+reconstruct exactly the original zero tail after the positive rows. The
+browser can jump to any page without downloading the entire dataset. This
+changes encoding, not ranking membership. On a real 832,547-account
+checkpoint the original and new full streams matched across 512 rankings
+and 8,335,952 rows. Payload 81,333,506 to 52,604,980 bytes; files 12,936 to
+8,846; export 31.07 to 17.17 seconds on Poland. SQLite checkpoint shrank
+from 207,339,520 to 170,307,584 bytes. Expired daily rows (398) and redundant
+snapshot/index data were removed, not any in-window or published rank.
+
+A correctness audit found the GitHub public PullRequestReviewEvent action
+is created (not submitted). The raw OpenDigger test file at 2026-12-05 13 UTC
+contained 22,276 created, 3,292 updated and 371 dismissed review events before
+deduplication. New hours classify created correctly. Old hours need a bounded,
+one-time review-only replay against the original recorded checksums; existing
+event, push, PR and issue counts are unchanged. The checkpoint marks each
+corrected hour, so ordinary collection will never repeat that repair. Legacy
+source reconciliation also corrects review classification. The manifest
+reports remaining affected hours; treat reviews as partial until repaired.

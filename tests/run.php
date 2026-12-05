@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
 require dirname(__DIR__).'/vendor/autoload.php';
-use CommitAtlas\{Archive,ArchiveRunner,BulkImport,Country,Database,Delta,Exporter,GitHub,GitHubApi,Http,Reconcile};
+use CommitAtlas\{Archive,ArchiveRunner,BulkImport,Country,Database,Delta,Exporter,GitHub,GitHubApi,Http,Reconcile,ReviewRepair};
 function check(bool $value,string $message):void { if(!$value)throw new RuntimeException($message); }
 $db=new Database(':memory:');
 $archive=new Archive($db,new Http());
@@ -59,6 +59,24 @@ try {
     check(Reconcile::next($repairBase)===null,'Repaired hour excluded from future repair');
     try{Reconcile::apply($repairBase,$repairDir);throw new LogicException('Replay accepted');}catch(RuntimeException){}
     check((int)$repairBase->pdo->query('SELECT SUM(events) FROM daily')->fetchColumn()===6,'Replay cannot double-count');
+    $reviewDb=new Database(':memory:');
+    $reviewFile=$dir.'/reviews.gz';
+    $f=gzopen($reviewFile,'wb');
+    foreach(['created','created','submitted','updated'] as $action){
+        gzwrite($f,json_encode(['id'=>$action,'actor'=>['id'=>555,'login'=>'reviewer'],'created_at'=>$date,'type'=>'PullRequestReviewEvent','payload'=>['action'=>$action]])."\n");
+    }
+    gzclose($f);
+    (new Archive($reviewDb,new Http()))->ingest($hour,'fixture',$reviewFile,null,true);
+    check((int)$reviewDb->pdo->query('SELECT reviews FROM daily')->fetchColumn()===1,'Old classifier only counted submitted');
+    $h=$reviewDb->pdo->query('SELECT *,1 AS legacy FROM hours')->fetch();
+    $pkg=ReviewRepair::scan($h,[$reviewFile]);
+    check(ReviewRepair::apply($reviewDb,$pkg)===1,'One-time repair adds only previously missing review');
+    check((int)$reviewDb->pdo->query('SELECT reviews FROM rolling')->fetchColumn()===2,'Rolling review count corrected');
+    check(ReviewRepair::apply($reviewDb,$pkg)===0,'Review repair cannot be applied twice');
+    $modern=new Database(':memory:');
+    (new Archive($modern,new Http()))->ingest($hour,'fixture',$reviewFile);
+    check((int)$modern->pdo->query('SELECT reviews FROM daily')->fetchColumn()===2,'New classifier recognizes created and submitted but not updated');
+    check((int)$modern->pdo->query('SELECT COUNT(*) FROM review_hours')->fetchColumn()===1,'New hours never need review replay');
     $gapDb=new Database(':memory:');
     $gapArchive=new Archive($gapDb,new Http());
     $latest=new DateTimeImmutable('2026-01-04T12:00:00Z');
@@ -79,7 +97,12 @@ try {
     check($m['regions']['world']['metrics']['events']['chunks']===1,'Multiple visible pages share one compressed chunk');
     check(count(json_decode(gzdecode(file_get_contents($dir.'/public/rank/world/events/1.json.gz')),true))===260,'Every ranking row retained');
     check($m['metrics_known']===2,'Unknown counts are not zero');
-    check($m['schema']===3 && $m['compression']==='gzip','Compressed schema');
+    check($m['regions']['world']['metrics']['pushes']['positive_count']===1 && $m['regions']['world']['metrics']['pushes']['zero_count']===259,'Zero tail keeps all known zero values');
+    $zeroRows=json_decode(gzdecode(file_get_contents($dir.'/public/rank/world/zero/1.json.gz')),true);
+    check(count($zeroRows)===260,'Shared rows contain each eligible account once');
+    $idx=json_decode(gzdecode(file_get_contents($dir.'/public/rank/world/zero-index.json.gz')),true);
+    check($idx['pushes'][0]===[1,259] && $idx['reviews'][0]===[1,260],'Exact prefix counts for zero ranks');
+    check($m['schema']===4 && $m['compression']==='gzip','Compressed schema');
     check($m['regions']['BR']['metrics']['commits']['count']===2,'Global and regional ranks agree');
     check((int)$db->pdo->query('SELECT SUM(events) FROM rolling')->fetchColumn()===2,'Rolling counter agrees with archive');
     $db->syncRolling(gmdate('Y-m-d',time()+86400));
@@ -97,6 +120,42 @@ try {
     check((int)$db->pdo->query('SELECT COUNT(*) FROM actors WHERE id=1')->fetchColumn()===0,'Opt-out survives discovery');
     check((int)$db->pdo->query('SELECT COUNT(*) FROM daily WHERE actor_id=1')->fetchColumn()===0,'Opt-out cascades');
 
+    $compactDb=new Database(':memory:');
+    $compactDb->actorStatement()->execute(['id'=>77,'login'=>'compact','bot'=>0,'seen'=>$date,'source'=>'fixture']);
+    $compactDb->pdo->exec("INSERT INTO daily VALUES (77,'2000-01-01',100,50,10,5,0)");
+    $compactDb->pdo->prepare('INSERT INTO daily VALUES (77,?,10,2,1,0,0)')->execute([gmdate('Y-m-d')]);
+    $compactDb->pdo->exec('CREATE TABLE snapshots (id INTEGER)');
+    $compactDb->pdo->exec("INSERT INTO snapshots VALUES(77)");
+    $compactDb->pdo->exec("INSERT INTO hours VALUES ('2000-01-01T00:00:00Z','fixture',100,10,'old')");
+    $compactDb->pdo->exec("CREATE INDEX actors_queue ON actors(next_attempt,metrics_at,seen_at)");
+    $result=$compactDb->compact();
+    check($result['expired_daily_rows']===1 && $result['expired_hours']===1,'Only expired archive data removed');
+    check((int)$compactDb->pdo->query('SELECT SUM(events) FROM rolling')->fetchColumn()===10,'Compaction preserves exact rolling metrics');
+    check((int)$compactDb->pdo->query("SELECT COUNT(*) FROM sqlite_master WHERE name IN ('snapshots','actors_queue')")->fetchColumn()===0,'Obsolete snapshots and broad index removed');
+    $freshDb=new Database(':memory:');
+    foreach([[301,6,1,true],[302,10,1,false],[303,31,1,false],[304,89,0,false],[305,91,0,false],[306,8,1,true],[307,0,null,true]] as [$id,$age,$value,$active]){
+        $sample=gmdate('Y-m-d\\TH:i:s\\Z',time()-$age*86400);
+        $freshDb->actorStatement()->execute(['id'=>$id,'login'=>'age-'.$id,'bot'=>0,'seen'=>$active?$date:'1970-01-01T00:00:00Z','source'=>'fixture']);
+        if($value!==null)$freshDb->pdo->prepare('UPDATE actors SET commits=?,contributions=?,all_contributions=?,metrics_at=?,window_end=? WHERE id=?')->execute([$value,$value,$value,$sample,$sample,$id]);
+    }
+    $freshMock=new class implements GitHubApi {
+        public array $ids=[];
+        public function github(string $path,?array $body=null):array{
+            preg_match_all('/u(\\d+):user/',$body['query'],$matches);
+            $data=['rateLimit'=>['remaining'=>100]];
+            foreach($matches[1] as $id){
+                $this->ids[]=(int)$id;
+                $data['u'.$id]=['databaseId'=>(int)$id,'login'=>'age-'.$id,'location'=>'Brazil','contributionsCollection'=>['totalCommitContributions'=>1,'restrictedContributionsCount'=>0,'contributionCalendar'=>['totalContributions'=>1]]];
+            }
+            return ['data'=>$data];
+        }
+    };
+    (new GitHub($freshDb,$freshMock))->refresh(10,20);
+    sort($freshMock->ids);
+    check($freshMock->ids===[303,305,306,307],'Age/activity cache refresh policy respects completed sample TTLs');
+    $freshMock->ids=[];
+    (new GitHub($freshDb,$freshMock))->refresh(10,20);
+    check($freshMock->ids===[],'Immediate repeated cycle performs no GraphQL calls for completed cached samples');
     $graphDb=new Database(':memory:');
     $graphActors=$graphDb->actorStatement();
     foreach([1=>'valid',2=>'expensive',3=>'old-login',4=>'unavailable'] as $id=>$login){
@@ -143,7 +202,7 @@ try {
     $g=$graphDb->pdo->query('SELECT id,login,commits,contributions,status FROM actors ORDER BY id')->fetchAll();
     check($g[0]['commits']===10000 && $g[1]['commits']===20000 && $g[2]['login']==='new-login','Retry by immutable ID and split contribution fields');
     check($g[2]['contributions']===30090 && $g[3]['commits']===50000 && $g[3]['status']==='retry','Restricted aggregate and retention of stale metrics');
-    check((int)$graphDb->pdo->query('SELECT COUNT(*) FROM snapshots')->fetchColumn()===3,'Only successful GraphQL samples produce snapshots');
+    check((int)$graphDb->pdo->query('SELECT COUNT(*) FROM actors WHERE metrics_at IS NOT NULL')->fetchColumn()===4,'Latest samples including retained earlier sample');
     $partDb=new Database(':memory:');
     $partDb->actorStatement()->execute(['id'=>99,'login'=>'partial','bot'=>0,'seen'=>$date,'source'=>'fixture']);
     $partial=new class implements GitHubApi {

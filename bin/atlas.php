@@ -3,7 +3,7 @@ declare(strict_types=1);
 
 require dirname(__DIR__) . '/vendor/autoload.php';
 
-use CommitAtlas\{Archive,ArchiveRunner,BulkImport,Database,Delta,Exporter,GitHub,Http,Reconcile};
+use CommitAtlas\{Archive,ArchiveRunner,BulkImport,Database,Delta,Exporter,GitHub,Http,Reconcile,ReviewRepair};
 
 date_default_timezone_set('UTC');
 $root = dirname(__DIR__);
@@ -39,6 +39,17 @@ try {
             if(!is_array($targets)||!array_is_list($targets))throw new RuntimeException('Invalid archive plan');
             echo json_encode(ArchiveRunner::run($db,$archive,$targets,max(1,(int)($argv[3]??600))),JSON_THROW_ON_ERROR)."\n";
             break;
+        case 'prepare-review-repair':
+            echo json_encode(ReviewRepair::prepare($db,$argv[2]??throw new RuntimeException('Repair directory required'),max(1,min(3,(int)($argv[3]??2)))),JSON_THROW_ON_ERROR)."\n";
+            break;
+        case 'apply-review-repair':
+            $n=0;
+            foreach(glob(($argv[2]??''). '/*.json')?:[] as $file){
+                try{$n+=ReviewRepair::apply($db,json_decode(file_get_contents($file),true,512,JSON_THROW_ON_ERROR));}
+                catch(Throwable $e){fwrite(STDERR,$e->getMessage()."\n");}
+            }
+            echo json_encode(['reviews_added'=>$n],JSON_THROW_ON_ERROR)."\n";
+            break;
         case 'prepare-repair':
             echo json_encode(Reconcile::prepare($db,$argv[2]??throw new RuntimeException('Repair directory required')),JSON_THROW_ON_ERROR)."\n";
             break;
@@ -59,6 +70,9 @@ try {
             break;
         case 'refresh':
             echo json_encode($github->refresh(max(0,(int) ($argv[2] ?? 240)),max(1,(int) ($argv[3] ?? 240))),JSON_THROW_ON_ERROR)."\n";
+            break;
+        case 'compact':
+            echo json_encode($db->compact(),JSON_THROW_ON_ERROR)."\n";
             break;
         case 'export':
             $manifest = (new Exporter($db,getenv('ATLAS_EXPORT_PLAIN')!=='1'))->write($argv[2] ?? $root.'/state/public');

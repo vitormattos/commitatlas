@@ -17,7 +17,7 @@ final class Delta
         // The archive worker only needs these small tables. Do not transport the actor history.
         $plan->pdo->beginTransaction();
         try{
-            foreach(['hours','archive_stats','archive_failures','suppressed'] as $table){
+            foreach(['hours','archive_stats','review_hours','archive_reconciliations','archive_failures','suppressed'] as $table){
                 $read=$base->pdo->query('SELECT * FROM '.$table);
                 $insert=null;
                 while($row=$read->fetch()){
@@ -85,6 +85,7 @@ SQL);
             $r->execute([$base->meta('rolling_start')]);
             $pdo->exec('INSERT INTO main.hours SELECT * FROM incoming.hours');
             $pdo->exec('INSERT INTO main.archive_stats SELECT * FROM incoming.archive_stats');
+            $pdo->exec('INSERT INTO main.review_hours SELECT * FROM incoming.review_hours');
             $pdo->exec('DELETE FROM main.archive_failures WHERE hour IN (SELECT hour FROM incoming.hours)');
             $pdo->exec(<<<'SQL'
 INSERT INTO main.archive_failures SELECT f.* FROM incoming.archive_failures f

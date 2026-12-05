@@ -35,6 +35,51 @@ function option(select,value,label) {
     node.value=value;
     select.append(node);
 }
+async function cached(path,signal) {
+    if(chunkCache.has(path))return chunkCache.get(path);
+    const data=await get(path,signal);
+    if(signal?.aborted)throw new DOMException('Aborted','AbortError');
+    chunkCache.set(path,data);
+    if(chunkCache.size>12)chunkCache.delete(chunkCache.keys().next().value);
+    return data;
+}
+
+async function rankingRows(region,metric,info,offset,size,signal) {
+    const chunkSize=manifest.chunk_size||manifest.page_size;
+    const positive=info.positive_count??info.count;
+    const stop=Math.min(offset+size,info.count);
+    const rows=[];
+    for(let pos=offset;pos<Math.min(stop,positive);){
+        const chunk=Math.floor(pos/chunkSize)+1;
+        const data=await cached('rank/'+region+'/'+metric+'/'+chunk+'.json',signal);
+        const within=pos%chunkSize;
+        const n=Math.min(stop-pos,positive-pos,data.length-within);
+        if(n<=0)throw new Error('Invalid ranking chunk');
+        rows.push(...data.slice(within,within+n));
+        pos+=n;
+    }
+    if(stop<=positive||!info.zero_count)return rows;
+    const begin=Math.max(0,offset-positive), end=stop-positive;
+    const index=(await cached('rank/'+region+'/zero-index.json',signal))[metric];
+    const bit=manifest.zero_masks[metric];
+    let lo=0,hi=index.length;
+    while(lo<hi){
+        const mid=(lo+hi)>>1;
+        if(index[mid][1]<=begin)lo=mid+1;else hi=mid;
+    }
+    for(let i=lo;i<index.length;i++){
+        const previous=i?index[i-1][1]:0;
+        if(previous>=end)break;
+        const data=await cached('rank/'+region+'/zero/'+index[i][0]+'.json',signal);
+        const zeros=data.filter(row=>(row[5]&bit)!==0);
+        for(const [login,country,bot,sampled,status] of zeros.slice(Math.max(0,begin-previous),Math.min(zeros.length,end-previous))){
+            rows.push([login,country,0,bot,sampled,status]);
+        }
+    }
+    if(rows.length!==stop-offset)throw new Error('Incomplete ranking page');
+    return rows;
+}
+
 async function render() {
     const seq=++sequence;
     rankingRequest?.abort();
@@ -50,18 +95,8 @@ async function render() {
     $('rows').replaceChildren();
     $('ranking-status').textContent='Loading…';
     try {
-        const chunkSize=manifest.chunk_size||manifest.page_size;
         const offset=(page-1)*manifest.page_size;
-        const chunk=Math.floor(offset/chunkSize)+1;
-        const path='rank/'+region+'/'+metric+'/'+chunk+'.json';
-        let records=chunkCache.get(path);
-        if(!records && info.pages){
-            records=await get(path,rankingRequest.signal);
-            if(seq!==sequence)return;
-            chunkCache.set(path,records);
-            if(chunkCache.size>8)chunkCache.delete(chunkCache.keys().next().value);
-        }
-        const rows=(records||[]).slice(offset%chunkSize,offset%chunkSize+manifest.page_size);
+        const rows=await rankingRows(region,metric,info,offset,manifest.page_size,rankingRequest.signal);
         if(seq!==sequence) return;
         for(const [i,[login,country,value,bot,sampled,status]] of rows.entries()) {
             const tr=el('tr');
@@ -112,6 +147,8 @@ async function init() {
         $('coverage').textContent='Partial index · '+number(manifest.accounts-manifest.metrics_known)+' accounts awaiting GitHub metrics · '+number(hours)+' archive hours processed ('+sources+'; source gaps possible) · generated '+manifest.generated_at+'.';
         const weak=manifest.archive_quality?.legacy_hours_after_mirror_start;
         if(weak) $('coverage').textContent+=' '+weak+' older low-fidelity hours await source verification.';
+        const reviewPending=manifest.archive_quality?.review_hours_pending;
+        if(reviewPending) $('coverage').textContent+=' Review counts are partial: '+number(reviewPending)+' processed hours await one-time correction.';
         $('region').replaceChildren();for(const [code,region] of Object.entries(manifest.regions))option($('region'),code,region.name);
         $('metric').replaceChildren();for(const [key,label] of Object.entries(manifest.metrics))option($('metric'),key,label);
         $('metric').value=manifest.metrics_known?'commits':'events';

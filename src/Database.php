@@ -29,7 +29,7 @@ CREATE TABLE IF NOT EXISTS actors (
     all_contributions INTEGER, status TEXT NOT NULL DEFAULT 'pending',
     window_start TEXT, window_end TEXT
 );
-CREATE INDEX IF NOT EXISTS actors_queue ON actors(next_attempt, metrics_at, seen_at);
+
 CREATE TABLE IF NOT EXISTS daily (
     actor_id INTEGER NOT NULL REFERENCES actors(id) ON DELETE CASCADE,
     day TEXT NOT NULL, events INTEGER NOT NULL, pushes INTEGER NOT NULL,
@@ -48,11 +48,15 @@ CREATE TABLE IF NOT EXISTS rolling (
     score INTEGER GENERATED ALWAYS AS (pushes+prs+issues+reviews) STORED
 );
 CREATE INDEX IF NOT EXISTS rolling_priority ON rolling(score DESC,actor_id);
-CREATE INDEX IF NOT EXISTS actors_unmeasured_seen ON actors(seen_at DESC,id) WHERE metrics_at IS NULL;
+CREATE INDEX IF NOT EXISTS actors_pending_active ON actors(seen_at DESC,id) WHERE metrics_at IS NULL AND failures=0 AND seen_at>'1970-01-01T00:00:00Z';
+CREATE INDEX IF NOT EXISTS actors_pending_id ON actors(id) WHERE metrics_at IS NULL AND failures=0;
 CREATE INDEX IF NOT EXISTS actors_measured_age ON actors(metrics_at,id) WHERE metrics_at IS NOT NULL;
 CREATE TABLE IF NOT EXISTS archive_stats (
     hour TEXT PRIMARY KEY REFERENCES hours(hour) ON DELETE CASCADE,
     raw_lines INTEGER NOT NULL, invalid INTEGER NOT NULL, duplicates INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS review_hours (
+    hour TEXT PRIMARY KEY REFERENCES hours(hour) ON DELETE CASCADE
 );
 CREATE TABLE IF NOT EXISTS archive_reconciliations (
     hour TEXT PRIMARY KEY REFERENCES hours(hour) ON DELETE CASCADE,
@@ -71,12 +75,6 @@ CREATE TABLE IF NOT EXISTS metric_parts (
     updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS actors_retry_due ON actors(next_attempt,id) WHERE failures>0;
-CREATE TABLE IF NOT EXISTS snapshots (
-    actor_id INTEGER NOT NULL REFERENCES actors(id) ON DELETE CASCADE,
-    day TEXT NOT NULL, commits INTEGER NOT NULL, contributions INTEGER NOT NULL,
-    all_contributions INTEGER NOT NULL, window_start TEXT NOT NULL, window_end TEXT NOT NULL,
-    PRIMARY KEY(actor_id, day)
-) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS suppressed (id INTEGER PRIMARY KEY);
 SQL);
@@ -94,7 +92,7 @@ SQL);
                 $stmt=$this->pdo->prepare('INSERT INTO rolling(actor_id,events,pushes,prs,issues,reviews) SELECT actor_id,SUM(events),SUM(pushes),SUM(prs),SUM(issues),SUM(reviews) FROM daily WHERE day>=? GROUP BY actor_id');
                 $stmt->execute([$start]);
             }else{
-                // Only expired dates are scanned. Retain daily history for reproducibility.
+                // Only expired dates are scanned; compact() later discards them.
                 $stmt=$this->pdo->prepare('WITH expired AS (SELECT actor_id,SUM(events) AS events,SUM(pushes) AS pushes,SUM(prs) AS prs,SUM(issues) AS issues,SUM(reviews) AS reviews FROM daily WHERE day>=? AND day<? GROUP BY actor_id) UPDATE rolling SET events=rolling.events-expired.events,pushes=rolling.pushes-expired.pushes,prs=rolling.prs-expired.prs,issues=rolling.issues-expired.issues,reviews=rolling.reviews-expired.reviews FROM expired WHERE expired.actor_id=rolling.actor_id');
                 $stmt->execute([$previous,$start]);
                 $this->pdo->exec('DELETE FROM rolling WHERE events=0');
@@ -105,6 +103,39 @@ SQL);
             $this->pdo->rollBack();
             throw $e;
         }
+    }
+
+    /**
+     * Keep only data needed for the current display and incremental refresh.
+     * Expire daily rows only after the rolling counters have been adjusted.
+     */
+    public function compact(): array
+    {
+        $this->syncRolling();
+        $start=$this->meta('rolling_start');
+        $floor=(new \DateTimeImmutable($start.'T00:00:00Z'))->modify('-1 day')->format('Y-m-d\\TH:i:s\\Z');
+        $pdo=$this->pdo;
+        $pdo->beginTransaction();
+        try{
+            $stmt=$pdo->prepare('DELETE FROM daily WHERE day<?');$stmt->execute([$start]);$days=$stmt->rowCount();
+            $stmt=$pdo->prepare('DELETE FROM hours WHERE hour<?');$stmt->execute([$floor]);$hours=$stmt->rowCount();
+            $stmt=$pdo->prepare('DELETE FROM archive_failures WHERE hour<?');$stmt->execute([$floor]);
+            $pdo->exec('DROP TABLE IF EXISTS snapshots');
+            $pdo->exec('DROP INDEX IF EXISTS actors_queue');
+            $pdo->exec('DROP INDEX IF EXISTS actors_unmeasured_seen');
+            $pdo->commit();
+        }catch(\Throwable $e){
+            if($pdo->inTransaction())$pdo->rollBack();
+            throw $e;
+        }
+        $pages=(int)$pdo->query('PRAGMA page_count')->fetchColumn();
+        $free=(int)$pdo->query('PRAGMA freelist_count')->fetchColumn();
+        // Reclaim disk only when meaningful; never rewrite the entire DB each run.
+        $vacuum=$pages>0 && $free>1024 && $free/$pages>0.15;
+        if($vacuum)$pdo->exec('VACUUM');
+        $pdo->exec('PRAGMA optimize');
+        return ['expired_daily_rows'=>$days,'expired_hours'=>$hours,'vacuumed'=>$vacuum,
+            'db_bytes'=>(int)$pdo->query('PRAGMA page_count')->fetchColumn()*(int)$pdo->query('PRAGMA page_size')->fetchColumn()];
     }
 
     public function meta(string $key, string $default = ''): string
