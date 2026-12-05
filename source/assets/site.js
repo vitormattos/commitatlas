@@ -3,6 +3,7 @@ const $ = id => document.getElementById(id);
 const number = value => Number(value).toLocaleString();
 const root = new URL('../data/', document.currentScript.src);
 let manifest, sequence=0, rankingRequest;
+const chunkCache=new Map();
 const configured = document.querySelector('meta[name="atlas-data-url"]')?.content;
 const dataRoot = configured ? new URL(configured.endsWith('/')?configured:configured+'/',document.baseURI) : root;
 const get = async (path,signal) => {
@@ -49,7 +50,18 @@ async function render() {
     $('rows').replaceChildren();
     $('ranking-status').textContent='Loading…';
     try {
-        const rows=info.pages ? await get('rank/'+region+'/'+metric+'/'+page+'.json',rankingRequest.signal) : [];
+        const chunkSize=manifest.chunk_size||manifest.page_size;
+        const offset=(page-1)*manifest.page_size;
+        const chunk=Math.floor(offset/chunkSize)+1;
+        const path='rank/'+region+'/'+metric+'/'+chunk+'.json';
+        let records=chunkCache.get(path);
+        if(!records && info.pages){
+            records=await get(path,rankingRequest.signal);
+            if(seq!==sequence)return;
+            chunkCache.set(path,records);
+            if(chunkCache.size>8)chunkCache.delete(chunkCache.keys().next().value);
+        }
+        const rows=(records||[]).slice(offset%chunkSize,offset%chunkSize+manifest.page_size);
         if(seq!==sequence) return;
         for(const [i,[login,country,value,bot,sampled,status]] of rows.entries()) {
             const tr=el('tr');
@@ -98,6 +110,8 @@ async function init() {
         $('hours').textContent=number(hours);
         const sources=manifest.archive.map(s=>s.source+': '+number(s.hours)+'h').join(' / ');
         $('coverage').textContent='Partial index · '+number(manifest.accounts-manifest.metrics_known)+' accounts awaiting GitHub metrics · '+number(hours)+' archive hours processed ('+sources+'; source gaps possible) · generated '+manifest.generated_at+'.';
+        const weak=manifest.archive_quality?.legacy_hours_after_mirror_start;
+        if(weak) $('coverage').textContent+=' '+weak+' older low-fidelity hours await source verification.';
         $('region').replaceChildren();for(const [code,region] of Object.entries(manifest.regions))option($('region'),code,region.name);
         $('metric').replaceChildren();for(const [key,label] of Object.entries(manifest.metrics))option($('metric'),key,label);
         $('metric').value=manifest.metrics_known?'commits':'events';

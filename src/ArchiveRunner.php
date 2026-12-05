@@ -1,0 +1,99 @@
+<?php
+declare(strict_types=1);
+namespace CommitAtlas;
+
+use RuntimeException;
+
+final class ArchiveRunner
+{
+    public static function run(Database $db,Archive $archive,array $targets,int $seconds): array
+    {
+        $deadline=time()+$seconds;
+        $started=microtime(true);
+        $done=0;$failed=0;$skipped=0;
+        foreach($targets as $hour){
+            if(!is_string($hour)||!preg_match('/^\d{4}-\d{2}-\d{2}T\d{2}:00:00Z$/D',$hour))throw new RuntimeException('Invalid planned hour');
+            if(time()>=$deadline)break;
+            if($archive->hasHour($hour)){++$skipped;continue;}
+            $t=microtime(true);
+            try{
+                $n=$archive->download($hour);
+                ++$done;
+                echo "$hour: $n observed events from ".Archive::sourceFor($hour)." in ".round(microtime(true)-$t,2)."s\n";
+            }catch(\Throwable $e){
+                ++$failed;
+                $archive->deferHour($hour);
+                fwrite(STDERR,"$hour: ".$e->getMessage()."\n");
+            }
+        }
+        $result=['hours'=>$done,'failed'=>$failed,'skipped'=>$skipped,'elapsed_seconds'=>round(microtime(true)-$started,2)];
+        $db->setMeta('last_collect',json_encode($result,JSON_THROW_ON_ERROR));
+        return $result;
+    }
+
+    public static function partition(array $targets,int $workers): array
+    {
+        $groups=array_fill(0,$workers,[]);
+        // Round-robin each source independently to distribute the larger OpenDigger files.
+        $offsets=[];
+        foreach(array_unique($targets) as $hour){
+            $source=Archive::sourceFor($hour);
+            $i=$offsets[$source]??0;
+            $groups[$i%$workers][]=$hour;
+            $offsets[$source]=$i+1;
+        }
+        return array_values(array_filter($groups));
+    }
+
+    public static function parallel(Database $base,string $path,array $targets,int $seconds,int $workers): array
+    {
+        $groups=self::partition($targets,$workers);
+        if(count($groups)<=1){
+            $db=Delta::create($base,$path,$targets);
+            return self::run($db,new Archive($db,new Http()),$targets,$seconds);
+        }
+        $started=microtime(true);
+        $result=Delta::create($base,$path,[]);
+        $dir=dirname($path).'/.archive-workers-'.bin2hex(random_bytes(5));
+        if(!mkdir($dir,0700,true))throw new RuntimeException('Cannot create archive worker directory');
+        $jobs=[];
+        try{
+            foreach($groups as $i=>$group){
+                $dbPath=$dir.'/'.$i.'.sqlite';
+                $plan=$dir.'/'.$i.'.json';
+                $delta=Delta::create($base,$dbPath,$group);
+                unset($delta);
+                file_put_contents($plan,json_encode($group,JSON_THROW_ON_ERROR));
+                $env=getenv();
+                $env['ATLAS_DB']=$dbPath;
+                $proc=proc_open([PHP_BINARY,'-d','memory_limit=384M',dirname(__DIR__).'/bin/atlas.php','collect-hours',$plan,(string)$seconds],
+                    [0=>['file','/dev/null','r'],1=>STDOUT,2=>STDERR],$pipes,null,$env);
+                if(!is_resource($proc))throw new RuntimeException('Cannot start archive worker');
+                $jobs[]=['proc'=>$proc,'db'=>$dbPath];
+            }
+            $failed=0;$done=0;$workerErrors=0;
+            foreach($jobs as &$job){
+                $exit=proc_close($job['proc']);
+                $job['proc']=null;
+                if($exit!==0)++$workerErrors;
+                // A worker can still have successful transactional checkpoints after a nonzero exit.
+                $child=new Database($job['db']);
+                $summary=json_decode($child->meta('last_collect','{}'),true);
+                unset($child);
+                $merged=Delta::merge($result,$job['db']);
+                $done+=$merged['merged_hours'];
+                $failed+=(int)($summary['failed']??0);
+            }
+            unset($job);
+            $summary=['hours'=>$done,'failed'=>$failed,'worker_errors'=>$workerErrors,'workers'=>count($jobs),'elapsed_seconds'=>round(microtime(true)-$started,2)];
+            $result->setMeta('last_collect',json_encode($summary,JSON_THROW_ON_ERROR));
+            return $summary;
+        }finally{
+            foreach($jobs as $job){
+                if(is_resource($job['proc'])){proc_terminate($job['proc']);proc_close($job['proc']);}
+            }
+            foreach(glob($dir.'/*')?:[] as $file)unlink($file);
+            rmdir($dir);
+        }
+    }
+}

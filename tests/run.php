@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
 require dirname(__DIR__).'/vendor/autoload.php';
-use CommitAtlas\{Archive,BulkImport,Country,Database,Delta,Exporter,GitHub,GitHubApi,Http};
+use CommitAtlas\{Archive,ArchiveRunner,BulkImport,Country,Database,Delta,Exporter,GitHub,GitHubApi,Http};
 function check(bool $value,string $message):void { if(!$value)throw new RuntimeException($message); }
 $db=new Database(':memory:');
 $archive=new Archive($db,new Http());
@@ -28,6 +28,8 @@ try {
     $latest=new DateTimeImmutable('2026-01-04T12:00:00Z');
     $first=$gapArchive->pendingHours($latest,27,3,1000);
     check(count($first)===27 && $first[26]==='2026-01-03T10:00:00Z','Discover gaps older than 24h');
+    $groups=ArchiveRunner::partition(array_merge($first,[$first[0]]),2);
+    check(count($groups)===2 && count(array_unique(array_merge(...$groups)))===27 && array_sum(array_map('count',$groups))===27,'Archive workers partition hours without overlap');
     $gapArchive->deferHour($first[0],1000);
     check($gapArchive->pendingHours($latest,1,3,1001)[0]===$first[1],'Failed hour must not block later work');
     check($gapArchive->pendingHours($latest,1,3,2000)[0]===$first[0],'Failed hour becomes eligible again');
@@ -38,8 +40,10 @@ try {
     $m=(new Exporter($db))->write($dir.'/public');
     check($m['accounts']===260,'No fixed top N');
     check($m['regions']['world']['metrics']['events']['pages']===2,'Pagination beyond 200');
+    check($m['regions']['world']['metrics']['events']['chunks']===1,'Multiple visible pages share one compressed chunk');
+    check(count(json_decode(gzdecode(file_get_contents($dir.'/public/rank/world/events/1.json.gz')),true))===260,'Every ranking row retained');
     check($m['metrics_known']===2,'Unknown counts are not zero');
-    check($m['schema']===2 && $m['compression']==='gzip','Compressed schema');
+    check($m['schema']===3 && $m['compression']==='gzip','Compressed schema');
     check($m['regions']['BR']['metrics']['commits']['count']===2,'Global and regional ranks agree');
     check((int)$db->pdo->query('SELECT SUM(events) FROM rolling')->fetchColumn()===2,'Rolling counter agrees with archive');
     $db->syncRolling(gmdate('Y-m-d',time()+86400));
@@ -104,10 +108,39 @@ try {
     check($g[0]['commits']===10000 && $g[1]['commits']===20000 && $g[2]['login']==='new-login','Retry by immutable ID and split contribution fields');
     check($g[2]['contributions']===30090 && $g[3]['commits']===50000 && $g[3]['status']==='retry','Restricted aggregate and retention of stale metrics');
     check((int)$graphDb->pdo->query('SELECT COUNT(*) FROM snapshots')->fetchColumn()===3,'Only successful GraphQL samples produce snapshots');
+    $partDb=new Database(':memory:');
+    $partDb->actorStatement()->execute(['id'=>99,'login'=>'partial','bot'=>0,'seen'=>$date,'source'=>'fixture']);
+    $partial=new class implements GitHubApi {
+        public int $calls=0;
+        public function github(string $path,?array $body=null):array{
+            ++$this->calls;
+            $query=$body['query'];
+            if($this->calls===1){
+                return ['data'=>['u99'=>['databaseId'=>99,'login'=>'partial','location'=>'Brazil','contributionsCollection'=>['totalCommitContributions'=>123]],'rateLimit'=>['remaining'=>100]]];
+            }
+            check(!str_contains($query,'totalCommitContributions'),'Cached commit field must not be re-requested');
+            return ['data'=>['u99'=>['databaseId'=>99,'login'=>'partial','location'=>'Brazil','contributionsCollection'=>['restrictedContributionsCount'=>5,'contributionCalendar'=>['totalContributions'=>150]]],'rateLimit'=>['remaining'=>100]]];
+        }
+    };
+    (new GitHub($partDb,$partial))->refresh(1,20);
+    check((int)$partDb->pdo->query('SELECT commits FROM metric_parts WHERE actor_id=99')->fetchColumn()===123,'Partial result persisted');
+    $partDb->pdo->exec('UPDATE actors SET next_attempt=0 WHERE id=99');
+    $partStats=(new GitHub($partDb,$partial))->refresh(1,20);
+    check($partStats['updated']===1 && $partStats['cached_fields_reused']===1 && $partial->calls===2,'Only missing fields fetched on next cycle');
+    check((int)$partDb->pdo->query('SELECT contributions FROM actors WHERE id=99')->fetchColumn()===145,'Exact public metric reconstructed in same window');
+    check((int)$partDb->pdo->query('SELECT COUNT(*) FROM metric_parts')->fetchColumn()===0,'Complete metric clears partial cache');
     $mergeBase=new Database(':memory:');
     $mergeBase->actorStatement()->execute(['id'=>1,'login'=>'old','bot'=>0,'seen'=>'1970-01-01T00:00:00Z','source'=>'fixture']);
     $mergeBase->pdo->exec("UPDATE actors SET commits=123,metrics_at='2026-01-01' WHERE id=1");
     $mergeBase->suppress([2]);
+    $planPath=$dir.'/plan.sqlite';
+    (new Archive($mergeBase,new Http()))->deferHour($hour);
+    Delta::plan($mergeBase,$planPath);
+    $planDb=new Database($planPath);
+    check((int)$planDb->pdo->query('SELECT COUNT(*) FROM actors')->fetchColumn()===0,'Archive plan carries no full actor history');
+    check((int)$planDb->pdo->query('SELECT COUNT(*) FROM suppressed')->fetchColumn()===1,'Archive plan retains suppression');
+    check((int)$planDb->pdo->query('SELECT COUNT(*) FROM archive_failures')->fetchColumn()===1,'Archive plan retains failure cooldowns');
+    unset($planDb);
     $deltaPath=$dir.'/delta.sqlite';
     $delta=Delta::create($mergeBase,$deltaPath,[$hour]);
     (new Archive($delta,new Http()))->ingest($hour,'fixture',$file);
@@ -142,6 +175,20 @@ try {
     $client->refresh(10,10);
     check($limited->calls===1,'Persisted cooldown prevents repeat request');
     check($limitDb->pdo->query('SELECT status FROM actors WHERE id=10')->fetchColumn()==='pending','Global rate limit does not penalize account');
+    $partialLimitDb=new Database(':memory:');
+    foreach([101,102] as $id)$partialLimitDb->actorStatement()->execute(['id'=>$id,'login'=>'limited-'.$id,'bot'=>0,'seen'=>$date,'source'=>'fixture']);
+    $partLimit=new class implements GitHubApi {
+        public int $calls=0;
+        public function github(string $path,?array $body=null):array{
+            ++$this->calls;
+            return ['data'=>['u101'=>['databaseId'=>101,'login'=>'limited-101','location'=>'Brazil','contributionsCollection'=>['totalCommitContributions'=>999,'restrictedContributionsCount'=>2,'contributionCalendar'=>['totalContributions'=>1002]]]],'errors'=>[['type'=>'RATE_LIMITED']],'_retry_at'=>time()+300];
+        }
+    };
+    $limitedClient=new GitHub($partialLimitDb,$partLimit);
+    $ls=$limitedClient->refresh(2,20);
+    $limitedClient->refresh(2,20);
+    check($ls['updated']===1 && $partLimit->calls===1,'Persist partial successes before global rate-limit cooldown');
+    check($partialLimitDb->pdo->query('SELECT status FROM actors WHERE id=102')->fetchColumn()==='pending','Global limit does not penalize remaining users');
     echo "All collector, coverage, ranking, pagination, privacy and GraphQL resilience tests passed.\n";
 
 } finally {

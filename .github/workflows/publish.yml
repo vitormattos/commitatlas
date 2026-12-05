@@ -41,6 +41,7 @@ jobs:
       actions: read
     outputs:
       base_run: ${{ steps.base.outputs.run }}
+      plan_ready: ${{ steps.base.outputs.plan_ready }}
     steps:
       - name: Pin the newest complete checkpoint
         id: base
@@ -63,6 +64,11 @@ jobs:
             fi
           fi
           echo "run=$run" >> "$GITHUB_OUTPUT"
+          plan_ready=false
+          if [ -n "$run" ]; then
+            plan_ready=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts?name=atlas-plan" --jq 'any(.artifacts[]; .expired == false)')
+          fi
+          echo "plan_ready=$plan_ready" >> "$GITHUB_OUTPUT"
   archive:
     needs: prepare
     runs-on: ubuntu-latest
@@ -75,7 +81,19 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/runtime
+      - name: Restore compact archive plan
+        if: needs.prepare.outputs.plan_ready == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_RUN: ${{ needs.prepare.outputs.base_run }}
+        run: |
+          mkdir -p state
+          gh run download "$BASE_RUN" -n atlas-plan -D state --repo "$GITHUB_REPOSITORY"
+          test -s state/atlas-plan.sqlite
+          php -r '$db=new PDO("sqlite:state/atlas-plan.sqlite"); if($db->query("PRAGMA quick_check")->fetchColumn()!=="ok") exit(1);'
+          mv state/atlas-plan.sqlite state/atlas.sqlite
       - uses: ./.github/actions/restore
+        if: needs.prepare.outputs.plan_ready != 'true'
         with:
           base-run: ${{ needs.prepare.outputs.base_run }}
           token: ${{ github.token }}
@@ -85,9 +103,9 @@ jobs:
           FULL: ${{ github.event_name == 'schedule' || inputs.mode == 'full' }}
         run: |
           if [ "$FULL" = true ]; then
-            php -d memory_limit=512M bin/atlas.php collect-delta state/delta.sqlite 36 1500 6 || echo "::warning::Some archive work failed; preserving successful hours"
+            php -d memory_limit=512M bin/atlas.php collect-delta state/delta.sqlite 72 1500 12 2 || echo "::warning::Some archive work failed; preserving successful hours"
           else
-            php -d memory_limit=512M bin/atlas.php collect-delta state/delta.sqlite 4 240 1 || echo "::warning::Some archive work failed; preserving successful hours"
+            php -d memory_limit=512M bin/atlas.php collect-delta state/delta.sqlite 4 240 2 2 || echo "::warning::Some archive work failed; preserving successful hours"
           fi
           test -s state/delta.sqlite
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -174,6 +192,15 @@ jobs:
         with:
           name: atlas-state
           path: state/atlas.sqlite
+          retention-days: 7
+          overwrite: true
+          if-no-files-found: error
+      - name: Prepare compact archive plan for next cycle
+        run: php bin/atlas.php plan state/atlas-plan.sqlite
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: atlas-plan
+          path: state/atlas-plan.sqlite
           retention-days: 7
           overwrite: true
           if-no-files-found: error

@@ -13,6 +13,10 @@ final class GitHub
     private float $querySeconds = 0.0;
     private int $splitQueries = 0;
     private int $consecutiveFailures = 0;
+    private int $cachedFields = 0;
+    private array $errors = [];
+    private const PARTS=['totalCommitContributions'=>'commits','restrictedContributionsCount'=>'restricted','contributionCalendar'=>'calendar'];
+    private const FIELDS=['totalCommitContributions','restrictedContributionsCount','contributionCalendar{totalContributions}'];
 
     public function __construct(private readonly Database $db, private readonly GitHubApi $http) {}
 
@@ -25,6 +29,55 @@ final class GitHub
         } finally {
             $this->querySeconds+=microtime(true)-$start;
         }
+    }
+
+    private function parts(int $id,string $start,string $end): array
+    {
+        $s=$this->db->pdo->prepare('SELECT commits,restricted,calendar FROM metric_parts WHERE actor_id=? AND window_start=? AND window_end=?');
+        $s->execute([$id,$start,$end]);
+        $row=$s->fetch();
+        if(!$row)return [];
+        $result=[];
+        foreach(self::PARTS as $field=>$column){
+            if($row[$column]!==null)$result[$field]=$field==='contributionCalendar'?['totalContributions'=>(int)$row[$column]]:(int)$row[$column];
+        }
+        return $result;
+    }
+
+    private function retainParts(int $id,string $start,string $end,array $counts): array
+    {
+        $values=[];
+        foreach(self::PARTS as $field=>$column){
+            $v=$field==='contributionCalendar'?($counts[$field]['totalContributions']??null):($counts[$field]??null);
+            $values[$column]=is_int($v)&&$v>=0?$v:null;
+        }
+        if(count(array_filter($values,static fn($v)=>$v!==null))===0)return $this->parts($id,$start,$end);
+        $s=$this->db->pdo->prepare(<<<'SQL'
+INSERT INTO metric_parts(actor_id,window_start,window_end,commits,restricted,calendar,updated_at)
+VALUES (?,?,?,?,?,?,?)
+ON CONFLICT(actor_id) DO UPDATE SET
+commits=CASE WHEN metric_parts.window_start=excluded.window_start AND metric_parts.window_end=excluded.window_end THEN COALESCE(excluded.commits,metric_parts.commits) ELSE excluded.commits END,
+restricted=CASE WHEN metric_parts.window_start=excluded.window_start AND metric_parts.window_end=excluded.window_end THEN COALESCE(excluded.restricted,metric_parts.restricted) ELSE excluded.restricted END,
+calendar=CASE WHEN metric_parts.window_start=excluded.window_start AND metric_parts.window_end=excluded.window_end THEN COALESCE(excluded.calendar,metric_parts.calendar) ELSE excluded.calendar END,
+window_start=excluded.window_start,window_end=excluded.window_end,updated_at=excluded.updated_at
+SQL);
+        $s->execute([$id,$start,$end,$values['commits'],$values['restricted'],$values['calendar'],gmdate('Y-m-d\TH:i:s\Z')]);
+        return $this->parts($id,$start,$end);
+    }
+
+    private function missingFields(array $parts): array
+    {
+        return array_values(array_filter(self::FIELDS,static function(string $field) use($parts):bool{
+            $key=strtok($field,'{');
+            return !array_key_exists($key,$parts);
+        }));
+    }
+
+    private function recordError(string $type): void
+    {
+        // Only known categories: never persist login, query, token, or arbitrary upstream error text.
+        $type=preg_match('/^[A-Z0-9_]{1,50}$/D',$type)?$type:'OTHER';
+        $this->errors[$type]=($this->errors[$type]??0)+1;
     }
 
     public function discover(int $pages, int $seconds = 120): int
@@ -101,7 +154,8 @@ final class GitHub
         $this->db->syncRolling();
         $pdo = $this->db->pdo;
         $cutoff = gmdate('Y-m-d\TH:i:s\Z', time()-7*86400);
-        $condition = 'next_attempt <= ' . time() . ' AND (metrics_at IS NULL OR metrics_at < ' . $pdo->quote($cutoff) . ')';
+        $pdo->prepare('DELETE FROM metric_parts WHERE window_end<?')->execute([$cutoff]);
+        $condition = 'next_attempt <= ' . time() . ' AND (metrics_at IS NULL OR COALESCE(window_end,metrics_at) < ' . $pdo->quote($cutoff) . ')';
         $retryLimit=max(1,(int)ceil($limit*0.20));
         $retryRows=$pdo->query('SELECT id,login,bot,failures FROM actors WHERE '.$condition.' AND failures>0 ORDER BY next_attempt,id LIMIT '.$limit)->fetchAll();
         $normalLimit=$retryRows ? max(0,$limit-$retryLimit) : $limit;
@@ -133,27 +187,41 @@ final class GitHub
         $end = new \DateTimeImmutable('today UTC');
         $start = $end->modify('-365 days')->format('Y-m-d\TH:i:s\Z');
         $end = $end->modify('-1 second')->format('Y-m-d\TH:i:s\Z');
-        $this->batchSize=max(4,min($this->batchMaximum,(int)$this->db->meta('graphql_batch_v2','12')));
-        $this->queries=0;$this->querySeconds=0;$this->splitQueries=0;$this->consecutiveFailures=0;
+        $this->batchSize=max(2,min($this->batchMaximum,(int)$this->db->meta('graphql_batch_v3','8')));
+        $this->queries=0;$this->querySeconds=0;$this->splitQueries=0;$this->consecutiveFailures=0;$this->cachedFields=0;$this->errors=[];
         $started=microtime(true);
+        $activeIds=array_fill_keys(array_column($active,'id'),true);
+        $heavy=[];$normal=[];
+        foreach($rows as $row){
+            if(isset($activeIds[$row['id']]))$heavy[]=$row;
+            else $normal[]=$row;
+        }
         $rows=array_values($rows);
         $retryBudget=$retryRows && $rows ? max(1,(int)floor($seconds*0.20)) : $seconds;
         $normalDeadline=$retryRows && $rows ? $deadline-$retryBudget : $deadline;
         $stats['retry_attempted']=0;
         $stats['retry_updated']=0;
         try{
-            for($offset=0;$offset<count($rows) && time()<$normalDeadline;){
-                $batch=array_slice($rows,$offset,$this->batchSize);
-                $offset+=count($batch);
+            $offset=0;$heavyOffset=0;$turn=0;
+            while(($offset<count($normal)||$heavyOffset<count($heavy)) && time()<$normalDeadline){
+                // Never put several unusually active profiles into ordinary batches.
+                // Alternate independent cohorts; retain every account in the queue.
+                $isHeavy=$heavyOffset<count($heavy) && ($offset>=count($normal)||$turn++%4===3);
+                if($isHeavy){
+                    $batch=array_slice($heavy,$heavyOffset,2);$heavyOffset+=count($batch);
+                }else{
+                    $batch=array_slice($normal,$offset,$this->batchSize);$offset+=count($batch);
+                }
                 $before=$this->splitQueries;
                 $t=microtime(true);
                 $this->batch($batch,$start,$end,$stats,$normalDeadline);
                 $elapsed=microtime(true)-$t;
-                // AIMD: grow on fast requests; shrink on whole-batch failures or high latency.
-                if($this->splitQueries>$before || $elapsed>9.5){
-                    $this->batchSize=max(4,intdiv($this->batchSize,2));
-                }elseif($elapsed<4.0 && count($batch)===$this->batchSize){
-                    $this->batchSize=min($this->batchMaximum,$this->batchSize+2);
+                if(!$isHeavy){
+                    if($this->splitQueries>$before || $elapsed>9.5){
+                        $this->batchSize=max(2,intdiv($this->batchSize,2));
+                    }elseif($elapsed<4.0 && count($batch)===$this->batchSize){
+                        $this->batchSize=min($this->batchMaximum,$this->batchSize+2);
+                    }
                 }
             }
             // Never let expensive alias recovery consume the normal discovery lane.
@@ -163,7 +231,10 @@ final class GitHub
             foreach(array_slice($retryRows,0,min($retryCount,max(0,$limit-$stats['attempted']))) as $row){
                 if(time()>=$retryDeadline)break;
                 $attempted=$stats['attempted'];$updated=$stats['updated'];
-                $this->batch([$row],$start,$end,$stats,$retryDeadline,true);
+                $sample=$pdo->prepare('SELECT window_start,window_end FROM metric_parts WHERE actor_id=? AND window_end>=? AND window_end<=?');
+                $sample->execute([$row['id'],$cutoff,$end]);
+                $window=$sample->fetch();
+                $this->batch([$row],$window['window_start']??$start,$window['window_end']??$end,$stats,$retryDeadline,true);
                 $stats['retry_attempted']+=$stats['attempted']-$attempted;
                 $stats['retry_updated']+=$stats['updated']-$updated;
             }
@@ -172,8 +243,8 @@ final class GitHub
             $this->db->setMeta('graphql_retry_at',(string)$e->retryAt);
             $stats['retry_at']=gmdate('c',$e->retryAt);
         }finally{
-            $this->db->setMeta('graphql_batch_v2',(string)$this->batchSize);
-            $stats+=['elapsed_seconds'=>round(microtime(true)-$started,2),'graphql_requests'=>$this->queries,'graphql_seconds'=>round($this->querySeconds,2),'split_queries'=>$this->splitQueries,'next_batch'=>$this->batchSize];
+            $this->db->setMeta('graphql_batch_v3',(string)$this->batchSize);
+            $stats+=['elapsed_seconds'=>round(microtime(true)-$started,2),'graphql_requests'=>$this->queries,'graphql_seconds'=>round($this->querySeconds,2),'split_queries'=>$this->splitQueries,'next_batch'=>$this->batchSize,'cached_fields_reused'=>$this->cachedFields,'errors'=>$this->errors];
             if($this->http instanceof Http)$stats['http']=$this->http->telemetry();
             $this->db->setMeta('last_refresh',json_encode($stats,JSON_THROW_ON_ERROR));
         }
@@ -189,7 +260,10 @@ final class GitHub
         foreach ($rows as $row) {
             $id = (int) $row['id'];
             $login = json_encode($row['login'], JSON_THROW_ON_ERROR);
-            $fields[] = 'u'.$id.':user(login:'.$login.'){databaseId login location contributionsCollection(from:"'.$start.'",to:"'.$end.'"){totalCommitContributions restrictedContributionsCount contributionCalendar{totalContributions}}}';
+            $parts=$this->parts($id,$start,$end);
+            $this->cachedFields+=count($parts);
+            $missing=$this->missingFields($parts);
+            $fields[]='u'.$id.':user(login:'.$login.'){databaseId login location'.($missing?' contributionsCollection(from:"'.$start.'",to:"'.$end.'"){'.implode(' ',$missing).'}':'').'}';
         }
         try {
             $result = $this->query($fields);
@@ -201,6 +275,7 @@ final class GitHub
             if (preg_match('/HTTP (401|403|429)/', $e->getMessage())) {
                 throw $e;
             }
+            $this->recordError(preg_match('/HTTP (\d{3})/',$e->getMessage(),$m)?'HTTP_'.$m[1]:'NETWORK_OR_OTHER');
             if (++$this->consecutiveFailures >= 4) {
                 throw new RuntimeException('GitHub repeatedly failed; retained successful samples',0,$e);
             }
@@ -214,26 +289,44 @@ final class GitHub
             }
             return;
         }
+        $global=null;
         foreach ($result['errors'] ?? [] as $error) {
-            if (in_array($error['type'] ?? '', ['RATE_LIMITED','FORBIDDEN'], true) && empty($error['path'])) {
-                if ($error['type']==='RATE_LIMITED')throw new RateLimit(time()+60);
-                throw new RuntimeException('GraphQL global permission error');
+            $type=(string)($error['type']??'UNKNOWN');
+            $this->recordError($type);
+            if(in_array($type,['RATE_LIMITED','FORBIDDEN'],true)&&empty($error['path'])){
+                $global=$type==='RATE_LIMITED'
+                    ?new RateLimit(max(time()+60,(int)($result['_retry_at']??0)))
+                    :new RuntimeException('GraphQL global permission error');
             }
         }
         $data = $result['data'] ?? [];
         $failed = [];
         foreach ($rows as $row) {
             $u = $data['u'.$row['id']] ?? null;
-            $c = $u['contributionsCollection'] ?? null;
-            if (is_array($u) && (int) ($u['databaseId'] ?? 0) === (int) $row['id']
-                && $this->validCounts($c)) {
-                $this->save($row, $u, $c, $start, $end);
-                ++$stats['attempted'];
-                ++$stats['updated'];
-            } else {
-                $failed[] = $row;
+            if(is_array($u) && (int)($u['databaseId']??0)===(int)$row['id'] && isset($u['login'])){
+                $incoming=is_array($u['contributionsCollection']??null)?$u['contributionsCollection']:[];
+                $c=$this->validCounts($incoming)?$incoming:$this->retainParts((int)$row['id'],$start,$end,$incoming);
+                if(count($c)===3 && !$this->validCounts($c)){
+                    // Inconsistent partial counts must not permanently poison the cache.
+                    $this->db->pdo->prepare('DELETE FROM metric_parts WHERE actor_id=?')->execute([$row['id']]);
+                    $this->recordError('INCONSISTENT_COUNTS');
+                    $c=[];
+                }
+                if($this->validCounts($c)){
+                    $this->save($row,$u,$c,$start,$end);
+                    ++$stats['attempted'];++$stats['updated'];
+                    continue;
+                }
+                // A resolved identity is useful even if a contribution field timed out.
+                $pdo=$this->db->pdo;
+                $stmt=$pdo->prepare('UPDATE actors SET login=?,country=?,profile_at=? WHERE id=?');
+                $stmt->execute([$u['login'],Country::resolve($u['location']??null),gmdate('Y-m-d\TH:i:s\Z'),$row['id']]);
+                $row['resolved']=$u;
             }
+            $failed[]=$row;
         }
+        if(isset($result['_retry_at']))throw new RateLimit((int)$result['_retry_at']);
+        if($global!==null)throw $global;
         if (isset($data['rateLimit']['remaining']) && $data['rateLimit']['remaining'] < 5) {
             throw new RateLimit(max(time()+60,(int)strtotime($data['rateLimit']['resetAt']??'')+1));
         }
@@ -262,9 +355,13 @@ final class GitHub
     {
         // Resolve renamed accounts by immutable ID, then fetch expensive metrics separately.
         try {
-            if(time()>=$deadline || (int)$this->db->meta('rest_retry_at','0')>time())return false;
-            $u = $this->http->github('user/' . (int) $row['id']);
-            if ((int) ($u['id'] ?? 0) !== (int) $row['id'] || !isset($u['login'])) {
+            if(time()>=$deadline)return false;
+            $u=$row['resolved']??null;
+            if($u===null){
+                if((int)$this->db->meta('rest_retry_at','0')>time())return false;
+                $u=$this->http->github('user/'.(int)$row['id']);
+            }
+            if ((int) ($u['id'] ?? $u['databaseId'] ?? 0) !== (int) $row['id'] || !isset($u['login'])) {
                 return false;
             }
             $stmt = $this->db->pdo->prepare('UPDATE actors SET login=?,country=?,profile_at=?,bot=MAX(bot,?) WHERE id=?');
@@ -272,15 +369,16 @@ final class GitHub
                 (int) (($u['type'] ?? '') === 'Bot'),$row['id']]);
             $login = json_encode($u['login'], JSON_THROW_ON_ERROR);
             $prefix = 'query{user(login:'.$login.'){databaseId contributionsCollection(from:"'.$start.'",to:"'.$end.'"){';
-            $counts = [];
-            foreach (['totalCommitContributions','restrictedContributionsCount','contributionCalendar{totalContributions}'] as $field) {
+            $counts=$this->parts((int)$row['id'],$start,$end);
+            $this->cachedFields+=count($counts);
+            foreach ($this->missingFields($counts) as $field) {
                 if(time()>=$deadline)return false;
                 $r = $this->http->github('graphql',['query'=>$prefix.$field.'}}}']);
                 $result = $r['data']['user'] ?? null;
                 if ((int) ($result['databaseId'] ?? 0) !== (int) $row['id'] || !is_array($result['contributionsCollection'] ?? null)) {
                     return false;
                 }
-                $counts += $result['contributionsCollection'];
+                $counts=$this->retainParts((int)$row['id'],$start,$end,$result['contributionsCollection']);
             }
             if (!$this->validCounts($counts)) {
                 return false;
@@ -321,6 +419,7 @@ final class GitHub
             $s->execute([$user['login'],Country::resolve($user['location'] ?? null),$now,$now,$commits,$public,$all,'ok',$start,$end,$row['id']]);
             $s = $pdo->prepare('INSERT INTO snapshots VALUES (?,?,?,?,?,?,?) ON CONFLICT(actor_id,day) DO UPDATE SET commits=excluded.commits,contributions=excluded.contributions,all_contributions=excluded.all_contributions,window_start=excluded.window_start,window_end=excluded.window_end');
             $s->execute([$row['id'],substr($now,0,10),$commits,$public,$all,$start,$end]);
+            $pdo->prepare('DELETE FROM metric_parts WHERE actor_id=?')->execute([$row['id']]);
             $pdo->commit();
         } catch (\Throwable $e) {
             $pdo->rollBack();

@@ -57,6 +57,13 @@ CREATE TABLE IF NOT EXISTS archive_stats (
 CREATE TABLE IF NOT EXISTS archive_failures (
     hour TEXT PRIMARY KEY, failures INTEGER NOT NULL, next_attempt INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS metric_parts (
+    actor_id INTEGER PRIMARY KEY REFERENCES actors(id) ON DELETE CASCADE,
+    window_start TEXT NOT NULL, window_end TEXT NOT NULL,
+    commits INTEGER, restricted INTEGER, calendar INTEGER,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS actors_retry_due ON actors(next_attempt,id) WHERE failures>0;
 CREATE TABLE IF NOT EXISTS snapshots (
     actor_id INTEGER NOT NULL REFERENCES actors(id) ON DELETE CASCADE,
     day TEXT NOT NULL, commits INTEGER NOT NULL, contributions INTEGER NOT NULL,

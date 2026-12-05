@@ -62,3 +62,55 @@ The import is transactional, deduplicated by account ID and idempotent by file c
 The full annual archive contains orders of magnitude more activity than this prototype. Better capture also discovers accounts faster, which grows the enrichment queue. The latest state contains history, but short-lived Actions artifacts are not durable archival storage. The six initial GH Archive hours from December 5 remain recorded as lower-fidelity observations; replacing those hours requires a verified reversible per-hour rebuild, not adding a second copy.
 
 At millions of accounts, avoid transferring the whole SQLite database through every job and publishing every page through Pages. Move event aggregation to partitioned ClickHouse/Parquet or PostgreSQL, keep a persistent queue, store gzip/columnar data in object storage, and serve the Jigsaw site from Pages with a configurable HTTPS/CORS data origin. Validate permission and costs before deployment. Preserve the full dataset, including pending counts and zero values, rather than imposing top-N or follower thresholds.
+
+## Checkpoint, cache and publication audit (2026-12-05)
+
+The authoritative SQLite checkpoint is the latest nonexpired atlas-state artifact.
+It contains identities, hourly provenance, daily event aggregates, rolling counts,
+GraphQL samples, partial fields, cursors, retry deadlines and suppression records.
+No raw hourly archives are retained. Successfully ingested hours are not downloaded
+again in normal operation. A new metric requiring raw repository/event details
+would need the original source; archive gaps cannot be recovered from counts.
+
+The archive job now receives a compact atlas-plan SQLite artifact from the same
+pinned checkpoint, containing only completed hours, failure deadlines and
+suppression IDs. For the initial migration it restores the previous full checkpoint
+if the corresponding plan is absent. Two bounded archive workers process disjoint
+hours and merge transactionally; GraphQL remains serial. OpenDigger downloads
+use its direct .net endpoint and balance recent and historical gaps. Full cycles
+allow up to 72 older and 12 mirror hours per 25-minute archive budget, not a
+guaranteed throughput.
+
+GraphQL caches validated partial scalar results for exactly the same 365-day
+window, requests missing fields only and retains successful aliases on a partial
+rate-limit response. High-observed-activity cohorts have separate small batches;
+the remainder uses adaptive batches of 2–32. This is a scheduling heuristic, not
+a filter. Partial fields never become a complete sample without all three
+validated counts. The original seven-day freshness target remains; window_end,
+not merely the query timestamp, determines freshness. The manifest includes
+sanitized error categories, cache use, and archive quality indicators.
+
+Schema 3 groups 1,000 ranking rows in one gzip object, keeping the UI page size
+200 and caching a bounded number of chunks in the browser. On the same verified
+357,262-account production checkpoint, old and new full ranking streams matched
+exactly for every region and metric (SHA-256 of canonical rows). The plan was
+86,016 bytes versus 87,965,696 bytes for the full database. The export contained
+4,156 files versus 18,456, with 35,908,623 versus 36,525,895 bytes of payload.
+Local elapsed times were 14.73 and 16.36 seconds, respectively. Pages still
+requires a complete publication and has a 1 GB limit; external storage is needed
+at larger scale.
+
+An independent local backup utility, bin/backup-checkpoint.py, downloads and
+checks the newest artifact, keeps two verified snapshots outside Git, and refuses
+to replace them when disk capacity or integrity is inadequate. Run with an
+authenticated gh CLI. On the Poland machine it is installed as a user-level
+hourly systemd timer. It is not an always-on remote backup: it depends on machine
+availability and available space. Do not store credentials in the repository.
+Recovery requires a verified checkpoint and a suitable restore/upload path.
+
+Known limitations: initial low-fidelity GH Archive hours after September 6 are
+explicitly counted in the manifest. Correcting them requires a verified source
+rebuild without double-counting or silently discarding previously captured
+events. Neither archive guarantees a complete event stream, and the collector
+does not claim exact cross-hour deduplication. GitHub contribution samples and
+observed archive events are distinct.

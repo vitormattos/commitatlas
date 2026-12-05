@@ -9,7 +9,7 @@ final class Http implements GitHubApi
 {
     private ?\CurlHandle $githubHandle = null;
     private array $lastHeaders = [];
-    private array $telemetry = ['graphql_requests'=>0,'graphql_seconds'=>0.0,'rest_requests'=>0,'rest_seconds'=>0.0];
+    private array $telemetry = ['graphql_requests'=>0,'graphql_seconds'=>0.0,'rest_requests'=>0,'rest_seconds'=>0.0,'http_status'=>[]];
     private array $blocked = [];
     private array $limits = [];
     public function __construct(private readonly string $token = '') {}
@@ -107,7 +107,9 @@ final class Http implements GitHubApi
         }
         $this->lastHeaders = $response['headers'];
         $headers = $response['headers'];
-        $this->limits[$resource]=[
+        $status=(string)$response['status'];
+        $this->telemetry['http_status'][$resource][$status]=($this->telemetry['http_status'][$resource][$status]??0)+1;
+        if(isset($headers['x-ratelimit-limit']))$this->limits[$resource]=[
             'limit'=>(int)($headers['x-ratelimit-limit']??-1),
             'remaining'=>(int)($headers['x-ratelimit-remaining']??-1),
             'reset_at'=>(int)($headers['x-ratelimit-reset']??0),
@@ -123,6 +125,10 @@ final class Http implements GitHubApi
             || (($headers['x-ratelimit-remaining'] ?? null)==='0' && $response['status']!==200);
         if ($limited) {
             $this->blocked[$resource] = self::retryAt($headers,time());
+            if($response['status']===200 && $resource==='graphql' && is_array($decoded['data']??null)){
+                $decoded['_retry_at']=$this->blocked[$resource];
+                return $decoded;
+            }
             throw new RateLimit($this->blocked[$resource],resource:$resource);
         }
         if ($response['status'] !== 200) {

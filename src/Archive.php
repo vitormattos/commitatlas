@@ -69,7 +69,14 @@ final class Archive
         if(self::sourceFor($latest->format(self::FORMAT))==='gharchive'){
             return $this->pendingHours($latest,$historical,365,null,$floor);
         }
-        $recent=$this->pendingHours($latest,$mirror,365,null,max($boundary,$floor));
+        $recentFloor=max($boundary,$floor,$latest->modify('-23 hours'));
+        $recent=$this->pendingHours($latest,(int)ceil($mirror/2),365,null,$recentFloor);
+        $past=$this->pendingHours($recentFloor->modify('-1 hour'),max(0,$mirror-count($recent)),365,null,max($boundary,$floor));
+        $recent=array_merge($recent,$past);
+        if(count($recent)<$mirror){
+            $all=$this->pendingHours($latest,$mirror,365,null,max($boundary,$floor));
+            $recent=array_slice(array_values(array_unique(array_merge($recent,$all))),0,$mirror);
+        }
         $old=$this->pendingHours($boundary->modify('-1 hour'),$historical,365,null,$floor);
         $targets=[];
         // Interleave both time ranges: at least one old hour is serviced even if mirror downloads are expensive.
@@ -93,7 +100,7 @@ final class Archive
             $date = new DateTimeImmutable($hour, new DateTimeZone('UTC'));
             $name = $date->format('Y-m-d-G');
             $source=self::sourceFor($hour);
-            $base=$source==='opendigger'?'https://gharchive.open-digger.cn/':'https://data.gharchive.org/';
+            $base=$source==='opendigger'?'https://gharchive.open-digger.net/':'https://data.gharchive.org/';
             $manifest=null;
             if($source==='opendigger'){
                 $r=$this->http->request($base.$name.'.manifest.json');

@@ -10,6 +10,29 @@ use RuntimeException;
  */
 final class Delta
 {
+    public static function plan(Database $base,string $path): array
+    {
+        if(file_exists($path))throw new RuntimeException('Plan output must not exist');
+        $plan=new Database($path);
+        // The archive worker only needs these small tables. Do not transport the actor history.
+        $plan->pdo->beginTransaction();
+        try{
+            foreach(['hours','archive_failures','suppressed'] as $table){
+                $read=$base->pdo->query('SELECT * FROM '.$table);
+                $insert=null;
+                while($row=$read->fetch()){
+                    $insert??=$plan->pdo->prepare('INSERT INTO '.$table.' VALUES ('.implode(',',array_fill(0,count($row),'?')).')');
+                    $insert->execute(array_values($row));
+                }
+            }
+            $plan->pdo->commit();
+        }catch(\Throwable $e){
+            $plan->pdo->rollBack();
+            throw $e;
+        }
+        return ['hours'=>(int)$plan->pdo->query('SELECT COUNT(*) FROM hours')->fetchColumn(),'bytes'=>filesize($path)];
+    }
+
     public static function create(Database $base,string $path,array $targets): Database
     {
         if(file_exists($path))throw new RuntimeException('Delta output must not exist');

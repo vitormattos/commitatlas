@@ -3,7 +3,7 @@ declare(strict_types=1);
 
 require dirname(__DIR__) . '/vendor/autoload.php';
 
-use CommitAtlas\{Archive,BulkImport,Database,Delta,Exporter,GitHub,Http};
+use CommitAtlas\{Archive,ArchiveRunner,BulkImport,Database,Delta,Exporter,GitHub,Http};
 
 date_default_timezone_set('UTC');
 $root = dirname(__DIR__);
@@ -20,33 +20,27 @@ try {
         case 'collect-delta':
             $deltaPath=$command==='collect-delta'?($argv[2]??throw new RuntimeException('Delta path required')):null;
             if($deltaPath!==null)array_splice($argv,2,1);
-            $max = max(0,(int) ($argv[2] ?? 24));
-            $deadline=time()+max(1,(int)($argv[3]??600));
+            $max=max(0,(int)($argv[2]??24));
+            $seconds=max(1,(int)($argv[3]??600));
             $mirror=max(0,(int)($argv[4]??1));
-            $latest = (new DateTimeImmutable('now UTC'))->modify('-3 hours')->setTime((int) gmdate('G',time()-10800),0);
-            $targets = $archive->targets($latest,$max,$mirror);
+            $workers=max(1,min(2,(int)($argv[5]??1)));
+            $latest=(new DateTimeImmutable('now UTC'))->modify('-3 hours')->setTime((int)gmdate('G',time()-10800),0);
+            $targets=$archive->targets($latest,$max,$mirror);
             if($deltaPath!==null){
-                $db=Delta::create($db,$deltaPath,$targets);
-                $archive=new Archive($db,$http);
+                $summary=ArchiveRunner::parallel($db,$deltaPath,$targets,$seconds,$workers);
+            }else{
+                $summary=ArchiveRunner::run($db,$archive,$targets,$seconds);
             }
-            $errors=0;$done=0;$started=microtime(true);
-            foreach ($targets as $hour) {
-                if(time()>=$deadline)break;
-                $t=microtime(true);
-                try {
-                    $n=$archive->download($hour);
-                    ++$done;
-                    echo "$hour: $n observed events from ".$archive->sourceFor($hour)." in ".round(microtime(true)-$t,2)."s\n";
-                } catch (Throwable $e) {
-                    ++$errors;
-                    $archive->deferHour($hour);
-                    fwrite(STDERR, "$hour: ".$e->getMessage()."\n");
-                }
-            }
-            $summary=['hours'=>$done,'failed'=>$errors,'elapsed_seconds'=>round(microtime(true)-$started,2)];
-            $db->setMeta('last_collect',json_encode($summary,JSON_THROW_ON_ERROR));
             echo json_encode($summary,JSON_THROW_ON_ERROR)."\n";
-            if($targets && $done===0 && $errors>0)exit(2);
+            if($targets && $summary['hours']===0 && $summary['failed']>0)exit(2);
+            break;
+        case 'collect-hours':
+            $targets=json_decode(file_get_contents($argv[2]??''),true,512,JSON_THROW_ON_ERROR);
+            if(!is_array($targets)||!array_is_list($targets))throw new RuntimeException('Invalid archive plan');
+            echo json_encode(ArchiveRunner::run($db,$archive,$targets,max(1,(int)($argv[3]??600))),JSON_THROW_ON_ERROR)."\n";
+            break;
+        case 'plan':
+            echo json_encode(Delta::plan($db,$argv[2]??throw new RuntimeException('Plan path required')),JSON_THROW_ON_ERROR)."\n";
             break;
         case 'merge-delta':
             echo json_encode(Delta::merge($db,$argv[2]??throw new RuntimeException('Delta path required')),JSON_THROW_ON_ERROR)."\n";

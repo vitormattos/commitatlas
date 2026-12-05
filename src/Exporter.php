@@ -7,6 +7,7 @@ use RuntimeException;
 final class Exporter
 {
     public const PAGE_SIZE = 200;
+    public const CHUNK_SIZE = 1000;
     private const METRICS = [
         'commits'=>'GitHub commits',
         'contributions'=>'GitHub public contributions',
@@ -56,16 +57,24 @@ final class Exporter
         $prefix=$accounts<500000?2:($accounts<8000000?3:4);
         $floor=$pdo->quote($start.'T00:00:00Z');
         $manifest=[
-            'schema'=>2,'compression'=>$this->compress?'gzip':'none','profile_prefix'=>$prefix,
-            'generated_at'=>gmdate('Y-m-d\TH:i:s\Z'),'page_size'=>self::PAGE_SIZE,
+            'schema'=>3,'compression'=>$this->compress?'gzip':'none','profile_prefix'=>$prefix,
+            'generated_at'=>gmdate('Y-m-d\TH:i:s\Z'),'page_size'=>self::PAGE_SIZE,'chunk_size'=>self::CHUNK_SIZE,
             'window_start'=>$start,'accounts'=>$accounts,
             'metrics_known'=>(int)$pdo->query('SELECT COUNT(commits) FROM ranking')->fetchColumn(),
-            'metrics_fresh'=>(int)$pdo->query('SELECT COUNT(*) FROM ranking WHERE metrics_at>='.$pdo->quote(gmdate('Y-m-d\TH:i:s\Z',time()-7*86400)))->fetchColumn(),
+            'metrics_fresh'=>(int)$pdo->query('SELECT COUNT(*) FROM ranking WHERE COALESCE(window_end,metrics_at)>='.$pdo->quote(gmdate('Y-m-d\TH:i:s\Z',time()-7*86400)))->fetchColumn(),
             'profiles_checked'=>(int)$pdo->query('SELECT COUNT(profile_at) FROM actors')->fetchColumn(),
             'rest_cursor'=>(int)$this->db->meta('users_since','0'),
             'archive'=>$pdo->query('SELECT source,COUNT(*) AS hours,SUM(events) AS events,MIN(hour) AS first_hour,MAX(hour) AS last_hour FROM hours WHERE hour>='.$floor.' GROUP BY source ORDER BY source')->fetchAll(),
             'archive_failures'=>(int)$pdo->query('SELECT COUNT(*) FROM archive_failures WHERE hour>='.$floor)->fetchColumn(),
-            'archive_target_hours'=>365*24,'metrics'=>self::METRICS,'regions'=>[],
+            'archive_target_hours'=>365*24,
+            'archive_quality'=>[
+                'historical_source_gap_possible'=>true,
+                'legacy_hours_after_mirror_start'=>(int)$pdo->query("SELECT COUNT(*) FROM hours WHERE source='gharchive' AND hour>=".$pdo->quote(Archive::OPENDIGGER_START))->fetchColumn(),
+                'raw_archives_retained'=>false,
+                'cross_hour_deduplication'=>false,
+                'metrics_are_github_contribution_samples'=>true,
+            ],'metrics'=>self::METRICS,'regions'=>[],
+            'partial_samples'=>(int)$pdo->query('SELECT COUNT(*) FROM metric_parts')->fetchColumn(),
             'last_discover'=>json_decode($this->db->meta('last_discover','null'),true),
             'last_refresh'=>json_decode($this->db->meta('last_refresh','null'),true),
             'last_collect'=>json_decode($this->db->meta('last_collect','null'),true),
@@ -87,7 +96,7 @@ final class Exporter
                 foreach(['world',$row['country']] as $region){
                     ++$counts[$region];
                     $buffers[$region][]=$record;
-                    if(count($buffers[$region])===self::PAGE_SIZE){
+                    if(count($buffers[$region])===self::CHUNK_SIZE){
                         $this->json("$dir/rank/$region/$metric/".(++$pages[$region]).'.json',$buffers[$region]);
                         $buffers[$region]=[];
                     }
@@ -95,7 +104,7 @@ final class Exporter
             }
             foreach($regions as $region=>$label){
                 if($buffers[$region])$this->json("$dir/rank/$region/$metric/".(++$pages[$region]).'.json',$buffers[$region]);
-                $manifest['regions'][$region]['metrics'][$metric]=['count'=>$counts[$region],'pages'=>$pages[$region]];
+                $manifest['regions'][$region]['metrics'][$metric]=['count'=>$counts[$region],'pages'=>(int)ceil($counts[$region]/self::PAGE_SIZE),'chunks'=>$pages[$region]];
             }
         }
         // Grow the number of lookup shards with the index; fetch only one shard per search.
