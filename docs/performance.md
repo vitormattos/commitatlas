@@ -501,3 +501,72 @@ All 512 ranking streams (8,335,952 rows) match exactly, and all 832,547
 profiles match source SQLite fields. Browser fixtures cover zero/positive
 page boundaries and duplicate logins crossing block boundaries. This is a
 sample benchmark, not a guarantee of fit for the complete future population.
+
+## Exact completed-day UTC window and packed day blocks (2026-12-06)
+
+Observed and official GitHub contribution metrics now use the same 365
+completed UTC days: [UTC midnight minus 365 days, UTC midnight today).
+Today is ingested and checkpointed but enters the annual rolling aggregate
+at the next midnight. Only the leaving and entering date ranges are
+subtracted/added. The legacy lower-bound-only aggregate migrates by
+subtracting the incomplete current day; it does not need a historical
+download. Expired daily SQL rows and compressed blocks are deleted.
+An official annual sample whose entire window has expired is cleared,
+preserving the identity and marking its metrics pending instead of
+asserting a current zero. Sample windows and current-day staged coverage
+are exposed in the manifest. Source-file coverage is distinct from event
+created_at dates. A one-day file checkpoint guard is retained to avoid
+recollecting old files around the boundary. Private/retroactive GitHub
+contributions still require authoritative API measurements; archive
+events cannot replace them.
+
+Daily SQL rows are a hot write buffer. A bounded cold compactor takes
+up to 8,192 sorted actor/day rows, encodes increasing IDs by delta LEB128
+and five unsigned counters by LEB128, compresses with gzip, and atomically
+replaces the SQL rows with the block. The date, row count and ID range
+remain explicit. Late arrivals can form additional independent blocks.
+A completed day can be subtracted directly from the packs; the codec
+validates decompressed count, range and values. Exceptional source
+repairs restore only affected dates to the write buffer and adjust rolling
+totals by their exact difference. Account opt-outs remove their records
+from cold blocks as well. Archive deltas can pack before upload, and the
+publisher copies nonoverlapping packs and uses the already materialized
+rolling counts if their windows match; otherwise it recomputes eligible
+ranges. Suppressions added since planning are respected. No raw event
+history is retained.
+
+Benchmark with 989,837 real daily rows (4,874,348 observed events) on the
+832,547-account checkpoint: daily table and date index occupied
+49,319,936 bytes. Packed payload 3,026,148 bytes in 777 blocks, total
+SQLite pages for daily data and indexes 3,149,824 bytes. Packing took
+26.43 seconds. Every aggregate sum and all rolling totals remained
+unchanged; SQLite quick_check returned ok. This is a 93.6% reduction in
+the daily subsystem of that test, not in the entire database or a
+guaranteed production compression ratio. The publisher migrates old rows
+in bounded batches (240 seconds, at most approximately 20 million rows
+per cycle), and deltas compact independently before upload. Freed pages
+are reused. VACUUM INTO may reclaim physical space when the compact copy
+fits the free disk; the old file is replaced only after verification.
+Tests include midnight transition, pack decode, repair and opt-out,
+packed delta merging with a changed window and new suppression.
+
+### Scheduling and geographic coverage
+
+The archive runner can use three processes only with at least 16 GiB
+free at launch; the existing 5 GiB per-download disk reserve remains.
+Full-cycle source candidate caps are 480 original hours and 96 mirror
+hours, subject to the same 25-minute collection budget. Source-specific
+throughput is reported and the mirror budget increases when consumed.
+The last measured two-worker run 47685482292 processed 152 original hours
+(7.45 s/hour per worker) and 53 mirror hours (35.39 s/hour). Actual
+three-worker gain must be measured on the hosted runner.
+
+The API profile lane interleaves high-observed-activity, recent and
+oldest accounts. Annual selection mixes region-stratified candidates
+with oldest and deterministic ID-range exploration (not a statistically
+uniform sample), alongside existing active, recent, stale and retry
+cohorts. Verified country membership is required for the region lane.
+The scheduler retains eligibility for all accounts and serial requests.
+These choices improve useful coverage, not a proof of global Top-K or
+a one-week exact census. A later successful deployment permits pruning
+superseded Pages upload artifacts from completed runs of this workflow.

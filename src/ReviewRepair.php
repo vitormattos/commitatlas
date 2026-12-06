@@ -99,6 +99,8 @@ final class ReviewRepair
                 $pdo->rollBack();
                 return 0; // Already repaired or replaced by source reconciliation.
             }
+            $dates=array_unique(array_column($package['rows'],1));
+            foreach($dates as $day)if(is_string($day))DailyPack::unpackDay($pdo,$day);
             $daily=$pdo->prepare('UPDATE daily SET reviews=reviews+? WHERE actor_id=? AND day=? AND events>=reviews+?');
             $rolling=$pdo->prepare('UPDATE rolling SET reviews=reviews+? WHERE actor_id=? AND events>=reviews+?');
             $suppressed=$pdo->prepare('SELECT 1 FROM suppressed WHERE id=?');
@@ -110,8 +112,10 @@ final class ReviewRepair
                 $suppressed->execute([$id]);if($suppressed->fetchColumn())continue;
                 $daily->execute([$n,$id,$day,$n]);
                 if($daily->rowCount()!==1)throw new RuntimeException('Review repair does not match existing daily events');
-                $rolling->execute([$n,$id,$n]);
-                if($rolling->rowCount()!==1)throw new RuntimeException('Review repair does not match rolling events');
+                if($day<$base->meta('rolling_end')){
+                    $rolling->execute([$n,$id,$n]);
+                    if($rolling->rowCount()!==1)throw new RuntimeException('Review repair does not match rolling events');
+                }
                 $total+=$n;
             }
             $pdo->prepare('INSERT INTO review_hours VALUES (?)')->execute([$package['hour']]);

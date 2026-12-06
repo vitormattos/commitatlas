@@ -174,12 +174,18 @@ SQL);
         $where='profile_at IS NULL AND metrics_at IS NULL AND failures=0 AND next_attempt<='.$now;
         $recent=$pdo->query("SELECT id,login,bot,failures FROM actors WHERE $where AND seen_at>'1970-01-01T00:00:00Z' ORDER BY seen_at DESC,id LIMIT ".(int)ceil($limit/2))->fetchAll();
         $old=$pdo->query("SELECT id,login,bot,failures FROM actors WHERE $where ORDER BY id LIMIT ".$limit)->fetchAll();
-        $rows=[];
-        for($i=0;count($rows)<$limit && ($i<count($recent)||$i<count($old));++$i){
-            foreach([$recent[$i]??null,$old[$i]??null] as $row){
-                if($row!==null)$rows[$row['id']]=$row;
+        $active=$limit>=100?$pdo->query("SELECT a.id,a.login,a.bot,a.failures FROM rolling r JOIN actors a ON a.id=r.actor_id WHERE a.profile_at IS NULL AND a.metrics_at IS NULL AND a.failures=0 AND a.next_attempt<=$now ORDER BY r.score DESC,r.actor_id LIMIT ".(int)ceil($limit*0.40))->fetchAll():[];
+        $rows=[];$queues=[$active,$recent,$old];$offsets=[0,0,0];
+        while(count($rows)<$limit){
+            $progress=false;
+            foreach($queues as $i=>$queue){
+                while(isset($queue[$offsets[$i]])){
+                    $row=$queue[$offsets[$i]++];
+                    if(!isset($rows[$row['id']])){$rows[$row['id']]=$row;$progress=true;break;}
+                }
                 if(count($rows)>=$limit)break;
             }
+            if(!$progress)break;
         }
         return array_values($rows);
     }
@@ -284,6 +290,50 @@ SQL);
         $stmt->execute([$user['login'],(int)$has,Country::resolve($user['location']??null),(int)$has,$now,(int)(($user['type']??'')==='Bot'),$id]);
     }
 
+    /**
+     * A bounded country-stratified queue prioritizes observed activity within
+     * each resolved country. An independent ID-range exploration lane avoids
+     * exclusive reliance on observed public activity or the oldest IDs.
+     * Neither lane excludes a user from subsequent exhaustive discovery.
+     */
+    private function regionalCandidates(int $limit,int $now):array
+    {
+        if($limit<1)return [];
+        $pdo=$this->db->pdo;
+        $countries=$pdo->query("SELECT DISTINCT country FROM actors WHERE country<>'ZZ' AND metrics_at IS NULL AND failures=0 ORDER BY country")->fetchAll(\PDO::FETCH_COLUMN);
+        if(!$countries)return [];
+        $quota=max(1,(int)ceil($limit/count($countries)));
+        $q=$pdo->prepare("SELECT a.id,a.login,a.bot,a.failures,a.profile_at FROM actors a LEFT JOIN rolling r ON r.actor_id=a.id WHERE a.country=? AND a.country<>'ZZ' AND a.metrics_at IS NULL AND a.failures=0 AND a.next_attempt<=? ORDER BY COALESCE(r.score,0) DESC,a.id LIMIT ".$quota);
+        $queues=[];
+        // Rotate the starting country so even very short cycles remain fair.
+        $offset=intdiv($now,3600)%count($countries);
+        $countries=array_merge(array_slice($countries,$offset),array_slice($countries,0,$offset));
+        foreach($countries as $code){$q->execute([$code,$now]);$queues[]=$q->fetchAll();}
+        $rows=[];
+        for($i=0;$i<$quota&&count($rows)<$limit;$i++){
+            foreach($queues as $queue){
+                if(isset($queue[$i]))$rows[]=$queue[$i];
+                if(count($rows)>=$limit)break;
+            }
+        }
+        return $rows;
+    }
+
+    private function explorationCandidates(int $limit,int $now):array
+    {
+        if($limit<1)return [];
+        $pdo=$this->db->pdo;$max=(int)$pdo->query('SELECT MAX(id) FROM actors')->fetchColumn();
+        if($max<1)return [];
+        $q=$pdo->prepare('SELECT id,login,bot,failures,profile_at FROM actors WHERE id>=? AND metrics_at IS NULL AND failures=0 AND next_attempt<=? ORDER BY id LIMIT '.max(1,(int)ceil($limit/8)));
+        $rows=[];
+        for($i=0;$i<8;$i++){
+            $seed=(int)hexdec(substr(hash('sha256',intdiv($now,3600).':'.$i),0,12));
+            $q->execute([1+$seed%$max,$now]);
+            foreach($q->fetchAll() as $row)$rows[$row['id']]=$row;
+        }
+        return array_slice(array_values($rows),0,$limit);
+    }
+
     public function annualCandidates(int $limit,int $now):array
     {
         $pdo=$this->db->pdo;
@@ -306,6 +356,18 @@ SQL);
         $stale=$pdo->query($select.' AND metrics_at IS NOT NULL ORDER BY metrics_at,id LIMIT '.(int)ceil($normalLimit*0.10))->fetchAll();
         // Avoid sorting the entire unmeasured population by COALESCE(metrics_at).
         $old=$pdo->query($select.' AND metrics_at IS NULL ORDER BY id LIMIT '.$normalLimit)->fetchAll();
+        if($normalLimit>=100){
+            $regional=$this->regionalCandidates((int)ceil($normalLimit*0.30),$now);
+            $explore=$this->explorationCandidates((int)ceil($normalLimit*0.10),$now);
+            $mixed=[];
+            for($i=0;count($mixed)<$normalLimit&&($i<count($regional)||$i<count($old)||$i<count($explore));$i++){
+                foreach([$regional[$i]??null,$old[$i]??null,$explore[$i]??null] as $row){
+                    if($row!==null)$mixed[$row['id']]=$row;
+                    if(count($mixed)>=$normalLimit)break;
+                }
+            }
+            $old=array_values($mixed);
+        }
         if(count($old)<$normalLimit){
             $extra=$pdo->query($select.' AND metrics_at IS NOT NULL ORDER BY metrics_at,id LIMIT '.$normalLimit)->fetchAll();
             $stale=array_slice($extra,0,$normalLimit);

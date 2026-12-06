@@ -71,6 +71,8 @@ final class Delta
                 throw new RuntimeException('Archive delta overlaps existing hours; refusing to double-count');
             }
             $count=(int)$pdo->query('SELECT COUNT(*) FROM incoming.hours')->fetchColumn();
+            $hasPacks=(bool)$pdo->query("SELECT 1 FROM incoming.sqlite_master WHERE name='daily_packs'")->fetchColumn();
+            $hasPacks=$hasPacks&&(int)$pdo->query('SELECT COUNT(*) FROM incoming.daily_packs')->fetchColumn()>0;
             $pdo->exec(<<<'SQL'
 INSERT INTO main.actors(id,login,bot,seen_at,discovery)
 SELECT a.id,a.login,a.bot,a.seen_at,a.discovery FROM incoming.actors a
@@ -86,14 +88,37 @@ FROM incoming.daily d JOIN main.actors a ON a.id=d.actor_id WHERE 1=1
 ON CONFLICT(actor_id,day) DO UPDATE SET events=events+excluded.events,
 pushes=pushes+excluded.pushes,prs=prs+excluded.prs,issues=issues+excluded.issues,reviews=reviews+excluded.reviews
 SQL);
-            $r=$pdo->prepare(<<<'SQL'
+            $start=$base->meta('rolling_start');$end=$base->meta('rolling_end');
+            $sourceStart=$pdo->query("SELECT value FROM incoming.meta WHERE key='rolling_start'")->fetchColumn();
+            $sourceEnd=$pdo->query("SELECT value FROM incoming.meta WHERE key='rolling_end'")->fetchColumn();
+            if($sourceStart===$start&&$sourceEnd===$end){
+                // Reuse exact materialized rolling counts rather than regroup
+                // millions of incoming daily rows with the same window.
+                $pdo->exec(<<<'SQL'
 INSERT INTO main.rolling(actor_id,events,pushes,prs,issues,reviews)
-SELECT d.actor_id,SUM(d.events),SUM(d.pushes),SUM(d.prs),SUM(d.issues),SUM(d.reviews)
-FROM incoming.daily d JOIN main.actors a ON a.id=d.actor_id WHERE d.day>=? GROUP BY d.actor_id
+SELECT d.actor_id,d.events,d.pushes,d.prs,d.issues,d.reviews FROM incoming.rolling d JOIN main.actors a ON a.id=d.actor_id WHERE 1=1
 ON CONFLICT(actor_id) DO UPDATE SET events=events+excluded.events,
 pushes=pushes+excluded.pushes,prs=prs+excluded.prs,issues=issues+excluded.issues,reviews=reviews+excluded.reviews
 SQL);
-            $r->execute([$base->meta('rolling_start')]);
+            }else{
+                $r=$pdo->prepare(<<<'SQL'
+INSERT INTO main.rolling(actor_id,events,pushes,prs,issues,reviews)
+SELECT d.actor_id,SUM(d.events),SUM(d.pushes),SUM(d.prs),SUM(d.issues),SUM(d.reviews)
+FROM incoming.daily d JOIN main.actors a ON a.id=d.actor_id WHERE d.day>=? AND d.day<? GROUP BY d.actor_id
+ON CONFLICT(actor_id) DO UPDATE SET events=events+excluded.events,
+pushes=pushes+excluded.pushes,prs=prs+excluded.prs,issues=issues+excluded.issues,reviews=reviews+excluded.reviews
+SQL);
+                $r->execute([$start,$end]);
+                if($hasPacks)DailyPack::applyRange($pdo,$start,$end,1,'incoming');
+            }
+            if($hasPacks){
+                $q=$pdo->prepare('INSERT INTO main.daily_packs(day,first_actor,last_actor,row_count,payload) SELECT day,first_actor,last_actor,row_count,payload FROM incoming.daily_packs WHERE day>=?');
+                $q->execute([$start]);unset($q);
+                // A suppression added after the delta was prepared must also
+                // be removed from its copied blocks, not just the actor table.
+                $newSuppressed=$pdo->query('SELECT id FROM main.suppressed EXCEPT SELECT id FROM incoming.suppressed')->fetchAll(\PDO::FETCH_COLUMN);
+                foreach($newSuppressed as $id)DailyPack::excludeAccount($pdo,(int)$id);
+            }
             $pdo->exec('INSERT INTO main.hours SELECT * FROM incoming.hours');
             $pdo->exec('INSERT INTO main.archive_stats SELECT * FROM incoming.archive_stats');
             $pdo->exec('INSERT INTO main.review_hours SELECT * FROM incoming.review_hours');

@@ -81,6 +81,7 @@ final class MetricsDelta
         }
         self::copyMeta($base,$plan);
         $plan->setMeta('rolling_start',$base->meta('rolling_start'));
+        $plan->setMeta('rolling_end',$base->meta('rolling_end'));
         $plan->setMeta('api_base_generation',$generation);
         $plan->setMeta('api_plan_created',gmdate('c'));
         // Journal only mutated API rows. These triggers exist solely in the

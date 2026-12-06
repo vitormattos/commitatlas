@@ -127,6 +127,12 @@ final class Reconcile
                         WHERE r.actor_id IS NULL OR $loss")->fetchColumn();
                     if((int)$lost!==0)throw new RuntimeException('Union would lose previously observed daily metrics');
                     $floor=$pdo->quote($base->meta('rolling_start'));
+                    $ceiling=$pdo->quote($base->meta('rolling_end'));
+                    $dates=$pdo->query("SELECT day FROM legacy.daily UNION SELECT day FROM replacement.daily")->fetchAll(\PDO::FETCH_COLUMN);
+                    foreach($dates as $day)DailyPack::unpackDay($pdo,$day);
+                    $pdo->exec("CREATE TEMP TABLE repair_diff(actor_id INTEGER PRIMARY KEY,events INTEGER,pushes INTEGER,prs INTEGER,issues INTEGER,reviews INTEGER)");
+                    $pdo->exec("INSERT INTO repair_diff SELECT actor_id,-SUM(events),-SUM(pushes),-SUM(prs),-SUM(issues),-SUM(reviews) FROM legacy.daily WHERE day >= $floor AND day < $ceiling GROUP BY actor_id");
+                    $pdo->exec("INSERT INTO repair_diff SELECT actor_id,SUM(events),SUM(pushes),SUM(prs),SUM(issues),SUM(reviews) FROM replacement.daily WHERE day >= $floor AND day < $ceiling GROUP BY actor_id ON CONFLICT(actor_id) DO UPDATE SET events=events+excluded.events,pushes=pushes+excluded.pushes,prs=prs+excluded.prs,issues=issues+excluded.issues,reviews=reviews+excluded.reviews");
                     $negative=implode(' OR ',array_map(static fn($c)=>"m.$c<l.$c",self::COUNTS));
                     $n=$pdo->query("SELECT count(*) FROM legacy.daily l JOIN main.actors a ON a.id=l.actor_id
                         LEFT JOIN main.daily m ON m.actor_id=l.actor_id AND m.day=l.day
@@ -152,15 +158,10 @@ ON CONFLICT(actor_id,day) DO UPDATE SET events=events+excluded.events,
 pushes=pushes+excluded.pushes,prs=prs+excluded.prs,issues=issues+excluded.issues,reviews=reviews+excluded.reviews
 SQL);
                     $daily->execute([$base->meta('rolling_start')]);unset($daily);
-                    // Recompute only affected accounts; the global rolling cache is not rebuilt.
-                    $pdo->exec('CREATE TEMP TABLE repair_affected(id INTEGER PRIMARY KEY)');
-                    $pdo->exec('INSERT OR IGNORE INTO repair_affected SELECT actor_id FROM legacy.daily UNION SELECT actor_id FROM replacement.daily');
-                    $pdo->exec('DELETE FROM main.rolling WHERE actor_id IN (SELECT id FROM repair_affected)');
-                    $r=$pdo->prepare('INSERT INTO main.rolling(actor_id,events,pushes,prs,issues,reviews)
-                      SELECT d.actor_id,SUM(d.events),SUM(d.pushes),SUM(d.prs),SUM(d.issues),SUM(d.reviews)
-                      FROM repair_affected a JOIN main.daily d ON d.actor_id=a.id WHERE d.day>=? GROUP BY d.actor_id');
-                    $r->execute([$base->meta('rolling_start')]);unset($r);
-                    $pdo->exec('DROP TABLE repair_affected');
+                    // Apply the difference, preserving rolling totals from other packed days.
+                    $pdo->exec("INSERT INTO main.rolling(actor_id,events,pushes,prs,issues,reviews) SELECT d.* FROM repair_diff d JOIN main.actors a ON a.id=d.actor_id WHERE 1=1 ON CONFLICT(actor_id) DO UPDATE SET events=events+excluded.events,pushes=pushes+excluded.pushes,prs=prs+excluded.prs,issues=issues+excluded.issues,reviews=reviews+excluded.reviews");
+                    $pdo->exec("DELETE FROM main.rolling WHERE events=0");
+                    $pdo->exec('DROP TABLE repair_diff');
                     $pdo->exec("UPDATE main.hours SET source=r.source,events=r.events,bytes=r.bytes,sha256=r.sha256 FROM replacement.hours r WHERE main.hours.hour=r.hour");
                     $pdo->exec('INSERT INTO main.archive_stats SELECT * FROM replacement.archive_stats');
                     $pdo->exec('INSERT OR IGNORE INTO main.review_hours SELECT * FROM replacement.review_hours');

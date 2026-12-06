@@ -22,8 +22,8 @@ final class CycleBudget
 
     public static function archive(array $last):array
     {
-        $historical=max(72,min(384,(int)($last['historical_budget']??144)));
-        $mirror=max(12,min(60,(int)($last['mirror_budget']??24)));
+        $historical=max(72,min(480,(int)($last['historical_budget']??144)));
+        $mirror=max(12,min(96,(int)($last['mirror_budget']??24)));
         if(!isset($last['elapsed_seconds']))return ['historical'=>$historical,'mirror'=>$mirror,'seconds'=>1500];
         $elapsed=max(1.0,(float)$last['elapsed_seconds']);
         $hours=max(0,(int)($last['hours']??0));
@@ -40,8 +40,11 @@ final class CycleBudget
             // from a short run that exhausted its eligible targets.
             $factor=1.0;
         }
-        return ['historical'=>max(72,min(384,(int)ceil($historical*$factor))),
-            'mirror'=>max(12,min(60,(int)ceil($mirror*$factor))),'seconds'=>1500];
+        $mirrorFactor=$factor;
+        $mirrorDone=(int)($last['sources']['opendigger']['hours']??0);
+        if($factor>=1.0&&$mirrorDone>=$mirror&&$mirror>0)$mirrorFactor=max($factor,1.25);
+        return ['historical'=>max(72,min(480,(int)ceil($historical*$factor))),
+            'mirror'=>max(12,min(96,(int)ceil($mirror*$mirrorFactor))),'seconds'=>1500];
     }
 
     public static function runApi(Database $db,string $token,bool $full):array

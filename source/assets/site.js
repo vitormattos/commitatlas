@@ -264,11 +264,11 @@ function applyRoute(){
         option($('region'),state.region,manifest.regions[state.region].name);
     }
     $('region').value=state.region;
-    $('metric').value=Object.prototype.hasOwnProperty.call(manifest.metrics,state.metric)?state.metric:(manifest.metrics_known?'commits':'events');
+    $('metric').value=Object.prototype.hasOwnProperty.call(manifest.metrics,state.metric)?state.metric:(manifest.regions[state.region].metrics.commits?.count?'commits':'events');
     $('page').value=state.page;
     const label=state.region==='world'?'Worldwide':manifest.regions[state.region].name;
     document.title=label+' · CommitAtlas';
-    const heading=document.querySelector('.intro h1');if(heading&&state.region!=='world')heading.textContent=label+' — GitHub activity rankings';
+    const heading=document.querySelector('.intro h1');if(heading)heading.textContent=label+' — GitHub activity rankings';
 }
 function saveRoute(){
     const region=$('region').value;
@@ -353,6 +353,7 @@ async function init() {
         $('hours').textContent=number(hours);
         const sources=manifest.archive.map(s=>s.source+': '+number(s.hours)+'h').join(' / ');
         $('coverage').textContent='Partial index · '+number(manifest.accounts-manifest.metrics_known)+' accounts awaiting GitHub metrics · '+number(hours)+' archive hours processed ('+sources+'; source gaps possible) · generated '+manifest.generated_at+'.';
+        if(manifest.window_end_exclusive) $('coverage').textContent+=' UTC window: '+manifest.window_start+' through '+manifest.window_end+' (exclusive); '+number(manifest.current_day_hours||0)+' current-day archive hours staged for the next UTC day.';
         if(manifest.countries_resolved!==undefined) $('coverage').textContent+=' '+number(manifest.profiles_checked)+' locations checked; '+number(manifest.countries_resolved??0)+' accounts assigned a country.';
         const weak=manifest.archive_quality?.legacy_hours_after_mirror_start;
         if(weak) $('coverage').textContent+=' '+weak+' older low-fidelity hours await source verification.';

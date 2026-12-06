@@ -69,21 +69,23 @@ final class Exporter
             FROM actors a LEFT JOIN rolling d ON d.actor_id=a.id');
         $accounts=(int)$pdo->query('SELECT COUNT(*) FROM ranking')->fetchColumn();
         $floor=$pdo->quote($start.'T00:00:00Z');
+        $ceiling=$pdo->quote($this->db->meta('rolling_end').'T00:00:00Z');
         $manifest=[
             'schema'=>7,'profile_encoding'=>'ordered-columns-v1','profile_chunk_size'=>self::PROFILE_CHUNK_SIZE,'rank_encoding'=>'columns-v1','profile_defaults'=>ProfileCodec::DEFAULTS,'version_block_size'=>AssetVersions::BLOCK_SIZE,'zero_masks'=>self::SHARED_ZEROS,'compression'=>$this->compress?'gzip':'none','gzip_level'=>$this->compress?$this->gzipLevel:null,
             'publication_fingerprint'=>getenv('ATLAS_PUBLICATION_FINGERPRINT')?:null,
             'publication_revision'=>getenv('GITHUB_SHA')?:null,
             'generated_at'=>gmdate('Y-m-d\TH:i:s\Z'),'page_size'=>self::PAGE_SIZE,'chunk_size'=>self::CHUNK_SIZE,
-            'window_start'=>$start,'accounts'=>$accounts,
+            'window_start'=>$start,'window_end'=>$this->db->meta('rolling_end'),'window_end_exclusive'=>true,'accounts'=>$accounts,
             'metrics_known'=>(int)$pdo->query('SELECT COUNT(commits) FROM ranking')->fetchColumn(),
             'refresh_policy_days'=>['recent_observed_activity'=>7,'nonzero_without_observed_activity'=>30,'zero_without_observed_activity'=>90],
             'metrics_fresh'=>(int)$pdo->query('SELECT COUNT(*) FROM ranking WHERE COALESCE(window_end,metrics_at)>='.$pdo->quote(gmdate('Y-m-d\TH:i:s\Z',time()-7*86400)))->fetchColumn(),
             'profiles_checked'=>(int)$pdo->query('SELECT COUNT(profile_at) FROM actors')->fetchColumn(),
             'countries_resolved'=>(int)$pdo->query("SELECT COUNT(*) FROM ranking WHERE country!='ZZ'")->fetchColumn(),
             'rest_cursor'=>(int)$this->db->meta('users_since','0'),
-            'archive'=>$pdo->query('SELECT source,COUNT(*) AS hours,SUM(events) AS events,MIN(hour) AS first_hour,MAX(hour) AS last_hour FROM hours WHERE hour>='.$floor.' GROUP BY source ORDER BY source')->fetchAll(),
+            'archive'=>$pdo->query('SELECT source,COUNT(*) AS hours,SUM(events) AS events,MIN(hour) AS first_hour,MAX(hour) AS last_hour FROM hours WHERE hour>='.$floor.' AND hour<'.$ceiling.' GROUP BY source ORDER BY source')->fetchAll(),
             'archive_failures'=>(int)$pdo->query('SELECT COUNT(*) FROM archive_failures WHERE hour>='.$floor)->fetchColumn(),
             'archive_target_hours'=>365*24,
+            'current_day_hours'=>(int)$pdo->query('SELECT COUNT(*) FROM hours WHERE hour>='.$ceiling)->fetchColumn(),
             'archive_quality'=>[
                 'historical_source_gap_possible'=>true,
                 'legacy_hours_after_mirror_start'=>(int)$pdo->query("SELECT COUNT(*) FROM hours WHERE source='gharchive' AND hour>=".$pdo->quote(Archive::OPENDIGGER_START))->fetchColumn(),
@@ -166,7 +168,7 @@ final class Exporter
         $this->writeProfilesAndZeros($dir,$pdo,$regions,$manifest,$reuseZeros);
         $manifest['asset_versions']=$this->versions->catalogs(fn(string $path,array $values):string=>$this->json("$dir/$path",$values));
         // The manifest and coverage remain ordinary JSON and document every source/checksum.
-        $this->json("$dir/coverage.json",$pdo->query('SELECT h.*,s.raw_lines,s.invalid,s.duplicates,r.original_sha256,r.original_events,r.original_bytes,r.mirror_sha256,r.mirror_events,r.mirror_bytes,r.reconciled_at FROM hours h LEFT JOIN archive_stats s ON s.hour=h.hour LEFT JOIN archive_reconciliations r ON r.hour=h.hour WHERE h.hour>='.$floor.' ORDER BY h.hour')->fetchAll(),false);
+        $this->json("$dir/coverage.json",$pdo->query('SELECT h.*,s.raw_lines,s.invalid,s.duplicates,r.original_sha256,r.original_events,r.original_bytes,r.mirror_sha256,r.mirror_events,r.mirror_bytes,r.reconciled_at FROM hours h LEFT JOIN archive_stats s ON s.hour=h.hour LEFT JOIN archive_reconciliations r ON r.hour=h.hour WHERE h.hour>='.$floor.' AND h.hour<'.$ceiling.' ORDER BY h.hour')->fetchAll(),false);
         $manifest['export']=['files'=>$this->files+1,'payload_bytes'=>$this->bytes,'elapsed_seconds'=>round(microtime(true)-$started,2)];
         $this->json("$dir/manifest.json",$manifest,false);
         return $manifest;

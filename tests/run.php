@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
 require dirname(__DIR__).'/vendor/autoload.php';
-use CommitAtlas\{Archive,ArchiveRunner,AssetVersions,BulkImport,Country,CycleBudget,Database,Delta,Exporter,GitHub,GitHubApi,Http,MetricsDelta,Publication,Reconcile,Recovery,ReviewRepair};
+use CommitAtlas\{Archive,ArchiveRunner,AssetVersions,BulkImport,Country,CycleBudget,DailyCodec,DailyPack,Database,Delta,Exporter,GitHub,GitHubApi,Http,MetricsDelta,Publication,Reconcile,Recovery,ReviewRepair};
 function check(bool $value,string $message):void { if(!$value)throw new RuntimeException($message); }
 $db=new Database(':memory:');
 $archive=new Archive($db,new Http());
@@ -10,13 +10,13 @@ mkdir($dir);
 try {
     $file=$dir.'/fixture.gz';
     $f=gzopen($file,'wb');
-    $date=gmdate('Y-m-d\TH:i:s\Z');
+    $date=gmdate('Y-m-d\TH:i:s\Z',time()-86400);
     $make=static fn(int $id,string $login,string $type)=>json_encode(['id'=>(string)$id,'actor'=>['id'=>$id,'login'=>$login],'created_at'=>$date,'type'=>$type,'payload'=>['action'=>'opened']])."\n";
     gzwrite($f,$make(1,'zero-followers','PushEvent'));
     gzwrite($f,$make(1,'zero-followers','PushEvent'));
     gzwrite($f,$make(2,'robot[bot]','PullRequestEvent'));
     gzclose($f);
-    $hour=gmdate('Y-m-d\TH:00:00\Z');
+    $hour=gmdate('Y-m-d\TH:00:00\Z',time()-86400);
     check($archive->ingest($hour,'fixture',$file)===2,'Archive duplicate handling');
     check($archive->ingest($hour,'fixture',$file)===0,'Replay must be idempotent');
     check((int)$db->pdo->query('SELECT SUM(events) FROM daily')->fetchColumn()===2,'Event counts');
@@ -161,7 +161,7 @@ try {
     $compactDb=new Database(':memory:');
     $compactDb->actorStatement()->execute(['id'=>77,'login'=>'compact','bot'=>0,'seen'=>$date,'source'=>'fixture']);
     $compactDb->pdo->exec("INSERT INTO daily VALUES (77,'2000-01-01',100,50,10,5,0)");
-    $compactDb->pdo->prepare('INSERT INTO daily VALUES (77,?,10,2,1,0,0)')->execute([gmdate('Y-m-d')]);
+    $compactDb->pdo->prepare('INSERT INTO daily VALUES (77,?,10,2,1,0,0)')->execute([gmdate('Y-m-d',time()-86400)]);
     $compactDb->pdo->exec('CREATE TABLE snapshots (id INTEGER)');
     $compactDb->pdo->exec("INSERT INTO snapshots VALUES(77)");
     $compactDb->pdo->exec("INSERT INTO hours VALUES ('2000-01-01T00:00:00Z','fixture',100,10,'old')");
@@ -170,6 +170,80 @@ try {
     check($result['expired_daily_rows']===1 && $result['expired_hours']===1,'Only expired archive data removed');
     check((int)$compactDb->pdo->query('SELECT SUM(events) FROM rolling')->fetchColumn()===10,'Compaction preserves exact rolling metrics');
     check((int)$compactDb->pdo->query("SELECT COUNT(*) FROM sqlite_master WHERE name IN ('snapshots','actors_queue')")->fetchColumn()===0,'Obsolete snapshots and broad index removed');
+    $codecRows=[[1,1,0,0,0,0],[128,1000,456,20,19,1],[999999999999,9000000,100,10,1,1]];
+    $encoded=DailyCodec::encode($codecRows);
+    check(DailyCodec::decode($encoded,3,1,999999999999)===$codecRows,'Varint delta counter codec is lossless');
+    $rejected=false;try{DailyCodec::decode($encoded,2,1,128);}catch(RuntimeException){$rejected=true;}
+    check($rejected,'Counter codec refuses inconsistent row counts');
+    $wd=new Database(':memory:');
+    $wd->actorStatement()->execute(['id'=>1,'login'=>'window','bot'=>0,'seen'=>$date,'source'=>'fixture']);
+    $wd->pdo->exec("INSERT INTO daily VALUES (1,'2025-12-01',12,5,1,1,2),(1,'2025-12-02',4,1,1,0,1),(1,'2026-12-01',7,1,1,1,1)");
+    $wd->syncRolling('2025-12-01','2026-12-01');
+    check((int)$wd->pdo->query('SELECT SUM(events) FROM rolling')->fetchColumn()===16,'Completed UTC days exclude current day');
+    $wd->syncRolling('2025-12-02','2026-12-02');
+    check((int)$wd->pdo->query('SELECT SUM(events) FROM rolling')->fetchColumn()===11,'Expired day subtracted and entering day added exactly');
+    $wd->syncRolling('2025-12-01','2026-12-01');
+    check((int)$wd->pdo->query('SELECT SUM(events) FROM rolling')->fetchColumn()===16,'Window transition is reversible while daily rows exist');
+    $packDb=new Database(':memory:');
+    $st=$packDb->actorStatement();
+    foreach([1,2,99999] as $id)$st->execute(['id'=>$id,'login'=>'packed-'.$id,'bot'=>0,'seen'=>$date,'source'=>'fixture']);
+    $packDb->pdo->exec("INSERT INTO daily VALUES (1,'2025-12-01',12,5,1,1,2),(2,'2025-12-01',3,1,0,0,0),(1,'2025-12-02',4,1,1,0,1),(99999,'2025-12-02',5,1,0,2,1),(1,'2026-12-01',7,1,1,1,1)");
+    $packDb->syncRolling('2025-12-01','2026-12-01');
+    check((int)$packDb->pdo->query('SELECT SUM(events) FROM rolling')->fetchColumn()===24,'Exact completed-day window excludes current day');
+    $pr=DailyPack::pack($packDb,20,1000,'2026-12-01');
+    check($pr['packed_rows']===4 && (int)$packDb->pdo->query('SELECT COUNT(*) FROM daily')->fetchColumn()===1,'Cold day rows stored once as blocks');
+    check((int)$packDb->pdo->query('SELECT SUM(events) FROM rolling')->fetchColumn()===24,'Packing does not modify rolling sums');
+    $packDb->syncRolling('2025-12-02','2026-12-02');
+    check((int)$packDb->pdo->query('SELECT SUM(events) FROM rolling')->fetchColumn()===16,'Subtract expired packed day and add entering day');
+    $packDb->pdo->beginTransaction();DailyPack::unpackDay($packDb->pdo,'2025-12-02');$packDb->pdo->commit();
+    check((int)$packDb->pdo->query("SELECT SUM(events) FROM daily WHERE day='2025-12-02'")->fetchColumn()===9,'Exact day reconstruction for repair');
+    DailyPack::pack($packDb,20,1000,'2026-12-01');
+    $packDb->suppress([99999]);
+    foreach($packDb->pdo->query('SELECT * FROM daily_packs') as $block){
+        foreach(DailyCodec::decode($block['payload'],(int)$block['row_count'],(int)$block['first_actor'],(int)$block['last_actor']) as $row)
+            check($row[0]!==99999,'Opt-out removes packed identity');
+    }
+    check((int)$packDb->pdo->query('SELECT SUM(events) FROM rolling')->fetchColumn()===11,'Opt-out removes rolling totals');
+    $packDb->syncRolling('2025-12-03','2026-12-03');
+    check((int)$packDb->pdo->query('SELECT SUM(events) FROM rolling')->fetchColumn()===7,'Second expiry preserves current sample exactly');
+    // Packed archive deltas, a UTC boundary change, and suppression after planning.
+    $pbase=new Database($dir.'/packed-base.sqlite');
+    $pbase->setMeta('checkpoint_generation','packed-generation');
+    $deltaFile=$dir.'/packed-delta.sqlite';
+    $pd=Delta::create($pbase,$deltaFile,[]);
+    $st=$pd->actorStatement();
+    foreach([2001,2002] as $id)$st->execute(['id'=>$id,'login'=>'delta-'.$id,'bot'=>0,'seen'=>$date,'source'=>'fixture']);
+    $yesterday=gmdate('Y-m-d',time()-86400);
+    $today=gmdate('Y-m-d');
+    $st=$pd->pdo->prepare('INSERT INTO daily VALUES (?,?,10,2,1,0,0)');
+    $st->execute([2001,$yesterday]);$st->execute([2002,$yesterday]);$st->execute([2001,$today]);
+    $pd->syncRolling();
+    check((int)$pd->pdo->query('SELECT SUM(events) FROM rolling')->fetchColumn()===20,'Delta excludes incomplete day');
+    $packedStats=DailyPack::pack($pd,10,1000,gmdate('Y-m-d',time()+86400),true);
+    check($packedStats['packed_rows']===3,'Delta packed all fixture rows');
+    $pd=null;
+    $pbase->suppress([2002]);
+    Delta::merge($pbase,$deltaFile);
+    check((int)$pbase->pdo->query('SELECT SUM(events) FROM rolling')->fetchColumn()===10,'Packed delta merges exact rolling counts and respects new suppression');
+    check((int)$pbase->pdo->query('SELECT SUM(row_count) FROM daily_packs')->fetchColumn()===2,'Suppressed packed rows removed');
+    $next=(new DateTimeImmutable($today.'T00:00:00Z'))->modify('+1 day')->format('Y-m-d');
+    $pbase->syncRolling(null,$next);
+    check((int)$pbase->pdo->query('SELECT SUM(events) FROM rolling')->fetchColumn()===20,'Packed current-day delta enters at midnight');
+    // Fallback when the incoming rolling window predates the receiving checkpoint.
+    $other=new Database($dir.'/packed-other.sqlite');
+    $other->setMeta('checkpoint_generation','packed-generation');
+    $st=$other->actorStatement();$st->execute(['id'=>2001,'login'=>'delta-2001','bot'=>0,'seen'=>$date,'source'=>'fixture']);
+    $other->syncRolling(gmdate('Y-m-d',time()-366*86400),$yesterday);
+    // Use a copy with intentionally older rolling metadata to force recomputation.
+    $older=new Database($dir.'/packed-older.sqlite');
+    $older->setMeta('archive_base_generation','packed-generation');
+    $st=$older->actorStatement();$st->execute(['id'=>3001,'login'=>'older','bot'=>0,'seen'=>$date,'source'=>'fixture']);
+    $older->pdo->prepare('INSERT INTO daily VALUES (3001,?,9,3,1,0,0)')->execute([$yesterday]);
+    $older->syncRolling(gmdate('Y-m-d',time()-366*86400),$yesterday);
+    DailyPack::pack($older,10,1000,$today,true);
+    $older=null;
+    Delta::merge($other,$dir.'/packed-older.sqlite');
+    check((int)$other->pdo->query('SELECT SUM(events) FROM rolling')->fetchColumn()===9,'Packed delta with different window recomputes the eligible range');
     $indexDb=new Database(':memory:');
     $stmt=$indexDb->actorStatement();
     for($id=1;$id<=1100;$id++)$stmt->execute(['id'=>$id,'login'=>'index-'.$id,'bot'=>0,'seen'=>$date,'source'=>'fixture']);
@@ -461,8 +535,8 @@ try {
         $st->execute(['id'=>$id,'login'=>'api-'.$id,'bot'=>0,'seen'=>$now,'source'=>'fixture']);
     }
     $apiBase->pdo->prepare("UPDATE actors SET metrics_at=?,profile_at=?,window_end=?,commits=987,contributions=990,all_contributions=990,country='BR',status='ok' WHERE id IN (1003,1004,1005)")->execute([$now,$now,$now]);
-    $apiBase->pdo->prepare('INSERT INTO daily VALUES (1001,?,100,80,4,2,1)')->execute([gmdate('Y-m-d')]);
-    $apiBase->pdo->prepare('INSERT INTO daily VALUES (1003,?,30,20,2,1,1)')->execute([gmdate('Y-m-d')]);
+    $apiBase->pdo->prepare('INSERT INTO daily VALUES (1001,?,100,80,4,2,1)')->execute([gmdate('Y-m-d',time()-86400)]);
+    $apiBase->pdo->prepare('INSERT INTO daily VALUES (1003,?,30,20,2,1,1)')->execute([gmdate('Y-m-d',time()-86400)]);
     $apiBase->syncRolling();
     $apiBase->pdo->prepare('INSERT INTO metric_parts VALUES (1001,?,?,10,NULL,NULL,?)')->execute([gmdate('Y-m-d',time()-365*86400).'T00:00:00Z',gmdate('Y-m-d',time()-86400).'T23:59:59Z',$now]);
     $apiBase->pdo->exec("INSERT INTO actor_nodes VALUES (1001,'old-node',0),(1003,'already-known',0)");

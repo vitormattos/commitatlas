@@ -42,3 +42,5 @@ Inspired by [most-active-github-users-counter](https://github.com/lauripiispanen
 License: AGPL-3.0-or-later.
 
 Country and territory rankings have shareable URLs under /country/<code>/ (for example /country/br/?metric=commits). The complete country directory is /country/. All profile lookups and global zero-valued positions share the same ordered data blocks.
+
+Observed event totals use exactly 365 completed UTC days, excluding today until midnight. Cold daily counters are packed losslessly by date using delta-coded account IDs, variable-length integers and gzip; new events and expiry update the rolling cache without re-downloading processed hours. The current and previous checkpoint remain resumable.

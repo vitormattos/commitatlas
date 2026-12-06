@@ -8,7 +8,7 @@ final class Publication
     public static function fingerprint(Database $db,string $revision,?int $now=null):string
     {
         $now??=time();
-        $db->syncRolling(gmdate('Y-m-d',$now-365*86400));
+        $db->syncRolling(gmdate('Y-m-d',$now-365*86400),gmdate('Y-m-d',$now));
         $pdo=$db->pdo;
         $hash=hash_init('sha256');
         $add=static function(mixed $row)use($hash):void{

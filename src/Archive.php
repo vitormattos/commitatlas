@@ -64,7 +64,7 @@ final class Archive
     /** Choose current and historical work independently. One large mirror file must not starve older hours. */
     public function targets(DateTimeImmutable $latest,int $historical,int $mirror): array
     {
-        $floor=$latest->modify('-'.(365*24-1).' hours');
+        $floor=(new DateTimeImmutable('today UTC'))->modify('-365 days');
         $boundary=new DateTimeImmutable(self::OPENDIGGER_START);
         if(self::sourceFor($latest->format(self::FORMAT))==='gharchive'){
             return $this->pendingHours($latest,$historical,365,null,$floor);
@@ -219,11 +219,11 @@ SQL);
             $rolling=$pdo->prepare(<<<'SQL'
 INSERT INTO rolling(actor_id,events,pushes,prs,issues,reviews)
 SELECT s.id,COUNT(*),SUM(s.push),SUM(s.pr),SUM(s.issue),SUM(s.review)
-FROM stage s JOIN actors a ON a.id=s.id WHERE s.day>=? GROUP BY s.id
+FROM stage s JOIN actors a ON a.id=s.id WHERE s.day>=? AND s.day<? GROUP BY s.id
 ON CONFLICT(actor_id) DO UPDATE SET events=events+excluded.events,
 pushes=pushes+excluded.pushes,prs=prs+excluded.prs,issues=issues+excluded.issues,reviews=reviews+excluded.reviews
 SQL);
-            $rolling->execute([$this->db->meta('rolling_start')]);
+            $rolling->execute([$this->db->meta('rolling_start'),$this->db->meta('rolling_end')]);
             $pdo->prepare('INSERT INTO hours VALUES (?,?,?,?,?)')->execute([$hour,$source,$total,$bytes,$sha]);
             if(!$legacy)$pdo->prepare('INSERT INTO review_hours VALUES (?)')->execute([$hour]);
             $pdo->prepare('DELETE FROM archive_failures WHERE hour=?')->execute([$hour]);

@@ -147,9 +147,9 @@ jobs:
           FULL: ${{ github.event_name == 'schedule' || inputs.mode == 'full' }}
         run: |
           if [ "$FULL" = true ]; then
-            ATLAS_ADAPTIVE_ARCHIVE=1 php -d memory_limit=512M bin/atlas.php collect-delta state/delta.sqlite 144 1500 24 2 || echo "::warning::Some archive work failed; preserving successful hours"
+            ATLAS_PACK_DELTA=1 ATLAS_ADAPTIVE_ARCHIVE=1 php -d memory_limit=512M bin/atlas.php collect-delta state/delta.sqlite 144 1500 24 3 || echo "::warning::Some archive work failed; preserving successful hours"
           else
-            php -d memory_limit=512M bin/atlas.php collect-delta state/delta.sqlite 4 240 2 2 || echo "::warning::Some archive work failed; preserving successful hours"
+            ATLAS_PACK_DELTA=1 php -d memory_limit=512M bin/atlas.php collect-delta state/delta.sqlite 4 240 2 2 || echo "::warning::Some archive work failed; preserving successful hours"
           fi
           test -s state/delta.sqlite
       - name: Seal archive delta
@@ -287,7 +287,7 @@ jobs:
     if: ${{ always() && !cancelled() && needs.prepare.result == 'success' }}
     needs: [prepare, archive, refresh]
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 50
     permissions:
       contents: read
       actions: read
@@ -379,8 +379,15 @@ jobs:
       - name: Apply verified review-only correction
         if: needs.archive.outputs.review_ready == 'true' && steps.review_download.outcome == 'success'
         run: php -d memory_limit=384M bin/atlas.php apply-review-repair state/review-repair
+      - name: Pack cold daily counters without retaining raw events
+        run: |
+          df -h .
+          php -d memory_limit=512M bin/atlas.php pack-daily 240 20000000
       - name: Compact to current display and resume data
-        run: php -d memory_limit=512M bin/atlas.php compact
+        run: ATLAS_DEFER_VACUUM=1 php -d memory_limit=512M bin/atlas.php compact
+      - name: Reclaim physical database pages when space permits
+        continue-on-error: true
+        run: php -d memory_limit=512M bin/atlas.php repack
       - name: Check the combined checkpoint
         run: |
           test -s state/atlas.sqlite
@@ -502,5 +509,6 @@ jobs:
           persist-credentials: false
       - name: Retain only necessary checkpoints and remove merged temporary data
         env:
+          DEPLOY_RESULT: ${{ needs.deploy.result }}
           GH_TOKEN: ${{ github.token }}
         run: python3 bin/prune-artifacts.py

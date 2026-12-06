@@ -29,7 +29,21 @@ for a in artifacts:
     source = a["workflow_run"]["id"]
     name = a["name"]
     recoverable = re.fullmatch(r"atlas-(?:api-)?delta-v1-([0-9]+)", name)
+    # A newer successful Pages deployment supersedes its earlier upload
+    # artifacts. Retain the current deployment and never remove a pending one.
+    old_pages = (
+        os.environ.get("DEPLOY_RESULT") == "success"
+        and name == "github-pages"
+        and source < run
+        and a["workflow_run"].get("head_branch") == "main"
+        and a["workflow_run"].get("head_repository_id") == int(os.environ.get("GITHUB_REPOSITORY_ID", "0"))
+    )
+    if old_pages:
+        details = json.loads(subprocess.check_output(["gh", "api", f"repos/{repo}/actions/runs/{source}"], timeout=30))
+        old_pages = details.get("status") == "completed" and details.get("path") == ".github/workflows/publish.yml"
     remove = (
+        old_pages
+        or
         (name in {"atlas-state", "atlas-plan", "atlas-api-plan"} and source in merged and source not in keep)
         or ((name in temporary or recoverable) and source in merged)
     )

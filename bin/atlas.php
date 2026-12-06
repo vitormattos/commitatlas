@@ -3,7 +3,7 @@ declare(strict_types=1);
 
 require dirname(__DIR__) . '/vendor/autoload.php';
 
-use CommitAtlas\{Archive,ArchiveRunner,BulkImport,CycleBudget,Database,Delta,Exporter,GitHub,Http,MetricsDelta,Publication,Reconcile,Recovery,ReviewRepair};
+use CommitAtlas\{Archive,ArchiveRunner,BulkImport,CycleBudget,DailyPack,Database,Delta,Exporter,GitHub,Http,MetricsDelta,Publication,Reconcile,Recovery,ReviewRepair};
 
 date_default_timezone_set('UTC');
 $root = dirname(__DIR__);
@@ -23,7 +23,7 @@ try {
             $max=max(0,(int)($argv[2]??24));
             $seconds=max(1,(int)($argv[3]??600));
             $mirror=max(0,(int)($argv[4]??1));
-            $workers=max(1,min(2,(int)($argv[5]??1)));
+            $workers=max(1,min(3,(int)($argv[5]??1)));
             $adaptive=getenv('ATLAS_ADAPTIVE_ARCHIVE')==='1' && $deltaPath!==null;
             if($adaptive){
                 $budget=CycleBudget::archive(json_decode($db->meta('last_archive_full','{}'),true)?:[]);
@@ -34,12 +34,19 @@ try {
             $targets=$archive->targets($latest,$max,$mirror);
             if($deltaPath!==null){
                 $summary=ArchiveRunner::parallel($db,$deltaPath,$targets,$seconds,$workers);
+                if(getenv('ATLAS_PACK_DELTA')==='1'){
+                    $out=new Database($deltaPath);
+                    $summary['packed_daily']=DailyPack::pack($out,120,12000000,null,true);
+                    $out->setMeta('last_collect',json_encode($summary,JSON_THROW_ON_ERROR));
+                    unset($out);
+                }
                 if($adaptive){
                     $summary['historical_budget']=$max;$summary['mirror_budget']=$mirror;
                     $out=new Database($deltaPath);
                     $out->setMeta('last_archive_full',json_encode($summary,JSON_THROW_ON_ERROR));
                     unset($out);
                 }
+                if(getenv('ATLAS_PACK_DELTA')==='1')$summary['delta_repack']=Database::repack($deltaPath);
             }else{
                 $summary=ArchiveRunner::run($db,$archive,$targets,$seconds);
             }
@@ -105,6 +112,15 @@ try {
             break;
         case 'api-merge':
             echo json_encode(MetricsDelta::merge($db,$argv[2]??throw new RuntimeException('API delta path required')),JSON_THROW_ON_ERROR)."\n";
+            break;
+        case 'repack':
+            $file=$db->pdo->query('PRAGMA database_list')->fetch()['file'];
+            unset($archive,$github,$db);
+            echo json_encode(Database::repack($file),JSON_THROW_ON_ERROR)."\n";
+            break;
+        case 'pack-daily':
+            $db->syncRolling();
+            echo json_encode(DailyPack::pack($db,max(1,(int)($argv[2]??120)),max(1,(int)($argv[3]??8000000))),JSON_THROW_ON_ERROR)."\n";
             break;
         case 'compact':
             $result=$db->compact();
