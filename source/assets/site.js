@@ -154,9 +154,25 @@ function el(tag,text,cls) {
     if(cls) node.className=cls;
     return node;
 }
-function account(login) {
-    const link=el('a',login);
-    link.href='https://github.com/'+encodeURIComponent(login);
+function account(login,id=null,linked=true) {
+    const link=el(linked?'a':'span',undefined,'account');
+    if(linked)link.href='https://github.com/'+encodeURIComponent(login);
+    const avatar=el('span',undefined,'avatar');
+    avatar.setAttribute('aria-hidden','true');
+    avatar.append(el('span',login.slice(0,1).toUpperCase(),'avatar-fallback'));
+    const identity=Number.isSafeInteger(id)&&id>0?'u/'+id:
+        (/^[a-z0-9_-]+(?:\[bot\])?$/i.test(login)?encodeURIComponent(login):null);
+    if(identity){
+        const image=el('img');
+        image.alt='';
+        image.width=32;image.height=32;
+        image.loading='lazy';image.decoding='async';image.fetchPriority='low';
+        image.referrerPolicy='no-referrer';
+        image.addEventListener('error',()=>image.remove(),{once:true});
+        image.src='https://avatars.githubusercontent.com/'+identity+'?s=64&v=4';
+        avatar.append(image);
+    }
+    link.append(avatar,el('span',login,'account-name'));
     return link;
 }
 function option(select,value,label) {
@@ -339,7 +355,7 @@ $('lookup').addEventListener('submit',async event=>{
         target.replaceChildren();
         if(rows.length>1)target.append(el('p','Multiple recorded accounts share this login. The identities are listed separately.'));
         for(const row of rows){
-            const title=el('h3');title.append(rows.length===1?account(row.login):el('span',row.login));
+            const title=el('h3');title.append(account(row.login,row.id,rows.length===1));
             const grid=el('div',undefined,'profile-grid');
             for(const [metric,label] of Object.entries(manifest.metrics)){
                 const cell=el('div',label);cell.append(el('strong',row[metric]===null?'Pending':number(row[metric])));grid.append(cell);

@@ -7,7 +7,7 @@ import {gzipSync} from 'node:zlib';
 const plain=await fs.readFile(new URL('../source/assets/site.js',import.meta.url),'utf8');
 const end=plain.indexOf("$('lookup').addEventListener");
 assert.ok(end>0);
-const program=plain.slice(0,end)+'\nthis.setManifest=m=>{manifest=m;chunkCache.clear();catalogCache.clear();};this.api={get,cached,profileRows,rankingRows,versionGroup,lookupProfiles,decodeRanks,decodeProfiles,countryUrl,routeState,navigateRegion};';
+const program=plain.slice(0,end)+'\nthis.setManifest=m=>{manifest=m;chunkCache.clear();catalogCache.clear();};this.api={get,cached,profileRows,rankingRows,versionGroup,lookupProfiles,decodeRanks,decodeProfiles,countryUrl,routeState,navigateRegion,account};';
 const encode=value=>Buffer.from(JSON.stringify(value));
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex').slice(0,32);
 const payloads=new Map();
@@ -127,3 +127,31 @@ for(const code of ['BR','GB','ZZ','world']){
 }
 assert.equal(visited.length,4);
 console.log('Region selector performs actual page navigation for country, unknown and worldwide routes.');
+
+ctx.document.createElement=tag=>({
+    tag,children:[],attributes:{},events:{},
+    append(...nodes){for(const node of nodes){node.parent=this;this.children.push(node);}},
+    setAttribute(key,value){this.attributes[key]=value;},
+    addEventListener(key,handler){this.events[key]=handler;},
+    remove(){this.parent.children=this.parent.children.filter(node=>node!==this);}
+});
+const ranked=ctx.api.account('octocat');
+assert.equal(ranked.href,'https://github.com/octocat');
+assert.equal(ranked.children[1].textContent,'octocat');
+const avatar=ranked.children[0],img=avatar.children[1];
+assert.equal(avatar.attributes['aria-hidden'],'true');
+assert.equal(img.src,'https://avatars.githubusercontent.com/octocat?s=64&v=4');
+assert.equal(img.loading,'lazy');
+assert.equal(img.decoding,'async');
+assert.equal(img.referrerPolicy,'no-referrer');
+assert.equal(img.width,32);
+assert.equal(img.height,32);
+assert.equal(img.alt,'');
+img.events.error();
+assert.equal(avatar.children.length,1,'Failed avatar retains local initials');
+assert.equal(avatar.children[0].textContent,'O');
+const profile=ctx.api.account('renamed',583231,false);
+assert.equal(profile.tag,'span','Ambiguous logins must not link to an unverified profile');
+assert.equal(profile.children[0].children[1].src,'https://avatars.githubusercontent.com/u/583231?s=64&v=4');
+assert.equal(ctx.api.account('invalid/path').children[0].children.length,1,'Invalid avatar path must use local fallback');
+console.log('Avatar tests passed: lazy CDN loading, numeric profile identity, accessibility, and fallback.');
