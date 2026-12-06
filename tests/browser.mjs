@@ -7,7 +7,7 @@ import {gzipSync} from 'node:zlib';
 const plain=await fs.readFile(new URL('../source/assets/site.js',import.meta.url),'utf8');
 const end=plain.indexOf("$('lookup').addEventListener");
 assert.ok(end>0);
-const program=plain.slice(0,end)+'\nthis.setManifest=m=>{manifest=m;chunkCache.clear();catalogCache.clear();};this.api={get,cached,profileRows,rankingRows,versionGroup,lookupProfiles,decodeRanks,decodeProfiles};';
+const program=plain.slice(0,end)+'\nthis.setManifest=m=>{manifest=m;chunkCache.clear();catalogCache.clear();};this.api={get,cached,profileRows,rankingRows,versionGroup,lookupProfiles,decodeRanks,decodeProfiles,countryUrl,routeState};';
 const encode=value=>Buffer.from(JSON.stringify(value));
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex').slice(0,32);
 const payloads=new Map();
@@ -29,6 +29,7 @@ payloads.set('/data/users/abc.json.gz',gzipSync(encode([[1,2,3,4,5],['Alice','Bo
 let corrupt=false,transparent=false;
 const ctx=vm.createContext({
     URL,Response,Blob,TextDecoder,DecompressionStream,DOMException,Uint8Array,crypto:webcrypto,
+    location:{href:'https://test.invalid/br/?metric=commits&page=2'},
     document:{currentScript:{src:'https://test.invalid/assets/site.js?v=123'},querySelector:()=>null},
     fetch:async (u,opts)=>{
         const url=new URL(u);requests.push({url:url.href,cache:opts.cache});
@@ -100,3 +101,17 @@ const info={count:5,positive_count:2,zero_count:3,zero_from_profiles:true};
 const page=await rankingRows('world','events',info,1,3);
 assert.equal(JSON.stringify(page.map(row=>[row[0],row[2]])),JSON.stringify([['aaa',1],['Alice',0],['alice',0]]));
 console.log('Browser tests passed: sparse profiles, version catalogs, stable cache, gzip, mismatch rejection, legacy compatibility.');
+
+assert.equal(ctx.api.countryUrl('BR').href,'https://test.invalid/br/');
+assert.equal(ctx.api.countryUrl('GB').href,'https://test.invalid/gb/');
+assert.equal(ctx.api.countryUrl('world').href,'https://test.invalid/');
+assert.equal(ctx.api.routeState().region,'BR');
+assert.equal(ctx.api.routeState().metric,'commits');
+assert.equal(ctx.api.routeState().page,2);
+ctx.location.href='https://test.invalid/country/us/?metric=events';
+assert.equal(ctx.api.routeState().region,'US');
+ctx.location.href='https://test.invalid/gb/index.html';
+assert.equal(ctx.api.routeState().region,'GB');
+ctx.location.href='https://test.invalid/countries/';
+assert.equal(ctx.api.routeState().region,'world');
+console.log('Direct country routes and legacy route parsing passed.');

@@ -247,11 +247,12 @@ async function rankingRows(region,metric,info,offset,size,signal) {
 }
 
 function countryUrl(code){
-    return new URL(code==='world'?'./':'country/'+code.toLowerCase()+'/',siteRoot);
+    return new URL(code==='world'?'./':code.toLowerCase()+'/',siteRoot);
 }
 function routeState(){
     const url=new URL(location.href);
-    const path=url.pathname.match(/\/country\/([a-z]{2})\/?$/i);
+    const relative=url.pathname.startsWith(siteRoot.pathname)?url.pathname.slice(siteRoot.pathname.length):'';
+    const path=relative.match(/^(?:country\/)?([a-z]{2})(?:\/index\.html|\/)?$/i);
     const candidate=path?path[1].toUpperCase():((url.searchParams.get('country')||'world').replace(/^[a-z]{2}$/,x=>x.toUpperCase()));
     return {region:/^(?:[A-Z]{2}|world)$/.test(candidate)?candidate:'world',
         metric:url.searchParams.get('metric'),page:Math.max(1,Number.parseInt(url.searchParams.get('page'),10)||1)};
