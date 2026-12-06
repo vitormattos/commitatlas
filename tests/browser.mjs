@@ -7,7 +7,7 @@ import {gzipSync} from 'node:zlib';
 const plain=await fs.readFile(new URL('../source/assets/site.js',import.meta.url),'utf8');
 const end=plain.indexOf("$('lookup').addEventListener");
 assert.ok(end>0);
-const program=plain.slice(0,end)+'\nthis.setManifest=m=>{manifest=m;chunkCache.clear();catalogCache.clear();};this.api={get,cached,profileRows,rankingRows,versionGroup,lookupProfiles,decodeRanks,decodeProfiles,countryUrl,routeState};';
+const program=plain.slice(0,end)+'\nthis.setManifest=m=>{manifest=m;chunkCache.clear();catalogCache.clear();};this.api={get,cached,profileRows,rankingRows,versionGroup,lookupProfiles,decodeRanks,decodeProfiles,countryUrl,routeState,navigateRegion};';
 const encode=value=>Buffer.from(JSON.stringify(value));
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex').slice(0,32);
 const payloads=new Map();
@@ -115,3 +115,15 @@ assert.equal(ctx.api.routeState().region,'GB');
 ctx.location.href='https://test.invalid/countries/';
 assert.equal(ctx.api.routeState().region,'world');
 console.log('Direct country routes and legacy route parsing passed.');
+
+const regionSelect={value:'BR'};
+const visited=[];
+ctx.document.getElementById=id=>id==='region'?regionSelect:null;
+ctx.location.assign=url=>visited.push(url);
+for(const code of ['BR','GB','ZZ','world']){
+    regionSelect.value=code;
+    ctx.api.navigateRegion();
+    assert.equal(visited.at(-1),ctx.api.countryUrl(code).href,'Region selection must navigate to the same URL as a country link');
+}
+assert.equal(visited.length,4);
+console.log('Region selector performs actual page navigation for country, unknown and worldwide routes.');

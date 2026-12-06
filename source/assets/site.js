@@ -249,6 +249,11 @@ async function rankingRows(region,metric,info,offset,size,signal) {
 function countryUrl(code){
     return new URL(code==='world'?'./':code.toLowerCase()+'/',siteRoot);
 }
+// Changing region must navigate to the same static document as a
+// country link, rather than only replacing the current ranking.
+function navigateRegion(){
+    location.assign(countryUrl($('region').value).href);
+}
 function routeState(){
     const url=new URL(location.href);
     const relative=url.pathname.startsWith(siteRoot.pathname)?url.pathname.slice(siteRoot.pathname.length):'';
@@ -363,7 +368,8 @@ async function init() {
         $('region').replaceChildren();for(const [code,region] of Object.entries(manifest.regions))option($('region'),code,region.name);
         $('metric').replaceChildren();for(const [key,label] of Object.entries(manifest.metrics))option($('metric'),key,label);
         applyRoute();
-        for(const id of ['region','metric'])$(id).addEventListener('change',()=>{$('page').value=1;render(true);});
+        $('region').addEventListener('change',navigateRegion);
+        $('metric').addEventListener('change',()=>{$('page').value=1;render(true);});
         $('prev').addEventListener('click',()=>{$('page').value=Number($('page').value)-1;render(true);});
         $('next').addEventListener('click',()=>{$('page').value=Number($('page').value)+1;render(true);});
         $('go').addEventListener('click',()=>render(true));
