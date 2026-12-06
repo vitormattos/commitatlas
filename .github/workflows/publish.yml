@@ -287,7 +287,7 @@ jobs:
     if: ${{ always() && !cancelled() && needs.prepare.result == 'success' }}
     needs: [prepare, archive, refresh]
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 45
     permissions:
       contents: read
       actions: read

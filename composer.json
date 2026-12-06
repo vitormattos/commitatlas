@@ -16,7 +16,7 @@
     "scripts": {
         "test": "php tests/run.php",
         "lint": "find src bin tests -name '*.php' -print0 | xargs -0 -n1 php -l",
-        "build": "php vendor/bin/jigsaw build production"
+        "build": ["php vendor/bin/jigsaw build production", "php bin/country-pages.php"]
     },
     "config": {"sort-packages": true, "platform": {"php": "8.4.0"}}
 }

@@ -95,14 +95,14 @@ try {
     check($m['accounts']===260,'No fixed top N');
     check($m['regions']['world']['metrics']['events']['pages']===2,'Pagination beyond 200');
     check($m['regions']['world']['metrics']['events']['chunks']===1 && $m['regions']['world']['metrics']['events']['zero_count']===258,'Observed events use shared zero tail');
-    check(count(json_decode(gzdecode(file_get_contents($dir.'/public/rank/world/events/1.json.gz')),true))===2,'Positive event rows stored once');
+    check(count(json_decode(gzdecode(file_get_contents($dir.'/public/rank/world/events/1.json.gz')),true)[0])===2,'Positive event rows stored once');
     check($m['metrics_known']===2,'Unknown counts are not zero');
     check($m['regions']['world']['metrics']['pushes']['positive_count']===1 && $m['regions']['world']['metrics']['pushes']['zero_count']===259,'Zero tail keeps all known zero values');
-    $zeroRows=json_decode(gzdecode(file_get_contents($dir.'/public/rank/world/zero/1.json.gz')),true);
-    check(count($zeroRows)===260,'Shared rows contain each eligible account once');
+    $zeroRows=json_decode(gzdecode(file_get_contents($dir.'/public/rank/world/profiles/1.json.gz')),true);
+    check(count($zeroRows[0])===260,'Shared rows contain each eligible account once');
     $idx=json_decode(gzdecode(file_get_contents($dir.'/public/rank/world/zero-index.json.gz')),true);
     check($idx['pushes'][0]===[1,259] && $idx['reviews'][0]===[1,260],'Exact prefix counts for zero ranks');
-    check($m['schema']===6 && $m['compression']==='gzip','Compressed schema');
+    check($m['schema']===7 && $m['compression']==='gzip','Compressed schema');
     check($m['regions']['BR']['metrics']['commits']['count']===2,'Global and regional ranks agree');
     check((int)$db->pdo->query('SELECT SUM(events) FROM rolling')->fetchColumn()===2,'Rolling counter agrees with archive');
     $db->syncRolling(gmdate('Y-m-d',time()+86400));
@@ -110,7 +110,7 @@ try {
     check((int)$db->pdo->query('SELECT SUM(events) FROM daily')->fetchColumn()===2,'Daily history retained');
     $db->syncRolling();
     $r=json_decode(gzdecode(file_get_contents($dir.'/public/rank/world/commits/1.json.gz')),true);
-    check($r[0][2]===50000 && $r[1][2]===0,'No activity ceiling; known zero retained');
+    check($r[1]===[50000,0],'No activity ceiling; known zero retained');
     check(Country::resolve('Rio de Janeiro, Brazil')==='BR','Brazil location');
     check(Country::resolve('Glasgow, Scotland')==='GB','UK location');
     check(Country::resolve('Brazil, Germany')==='ZZ','Conflicting locations');
@@ -120,9 +120,8 @@ try {
     check((int)$db->pdo->query('SELECT COUNT(*) FROM actors WHERE id=1')->fetchColumn()===0,'Opt-out survives discovery');
     check((int)$db->pdo->query('SELECT COUNT(*) FROM daily WHERE actor_id=1')->fetchColumn()===0,'Opt-out cascades');
 
-    check($m['profile_encoding']==='sparse-columns-v1' && $m['profile_defaults']['commits']===null && $m['profile_defaults']['events']===0,'Unknown annual metric differs from observed zero');
-    $bucket=substr(hash('sha256','zero-followers'),0,$m['profile_prefix']);
-    $path='users/'.$bucket.'.json';
+    check($m['profile_encoding']==='ordered-columns-v1' && $m['profile_defaults']['commits']===null && $m['profile_defaults']['events']===0,'Unknown annual metric differs from observed zero');
+    $path='rank/world/profiles/1.json';
     $group=AssetVersions::group($path);
     $versions=$m['asset_versions'][$group];
     if(is_string($versions)){
@@ -149,10 +148,10 @@ try {
     $denseDb->pdo->exec("UPDATE actors SET country='BR' WHERE id%10=0");
     $dm=(new Exporter($denseDb))->write($dir.'/dense');
     $zz=$dm['regions']['ZZ']['metrics']['events'];
-    check($zz['count']===1260 && $zz['zero_count']===1260 && $zz['zero_from_world']===true,'Dense unknown zero region reuses global chunks');
+    check($zz['count']===1260 && $zz['zero_count']===1260 && $zz['zero_from_profiles']===true,'Dense unknown zero region reuses global chunks');
     check(!is_dir($dir.'/dense/rank/ZZ/zero'),'No redundant unknown zero data');
     $zi=json_decode(gzdecode(file_get_contents($dir.'/dense/rank/ZZ/zero-index.json.gz')),true);
-    check($zi['events']===[[1,900],[2,1260]],'Exact filtered prefix counts');
+    check($zi['events']===[[1,1260]],'Exact filtered prefix counts');
     $denseDb->pdo->exec("UPDATE actors SET commits=1,contributions=1,all_contributions=1");
     $dm=(new Exporter($denseDb))->write($dir.'/dense-positive');
     $zz=$dm['regions']['ZZ']['metrics']['commits'];

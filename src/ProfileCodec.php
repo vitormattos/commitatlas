@@ -9,14 +9,19 @@ final class ProfileCodec
     public const DEFAULTS=[
         'country'=>'ZZ','metrics_at'=>null,'window_start'=>null,'window_end'=>null,
         'commits'=>null,'contributions'=>null,'all_contributions'=>null,
-        'events'=>0,'pushes'=>0,'prs'=>0,'issues'=>0,'reviews'=>0,
+        'events'=>0,'pushes'=>0,'prs'=>0,'issues'=>0,'reviews'=>0,'bot'=>0,'status'=>'pending',
     ];
 
     public static function encode(array $rows):array
     {
+        return [array_column($rows,'id'),array_column($rows,'login'),self::columns($rows,self::DEFAULTS)];
+    }
+
+    public static function columns(array $rows,array $defaults):array|\stdClass
+    {
         $count=count($rows);
         $columns=[];
-        foreach(self::DEFAULTS as $name=>$default){
+        foreach($defaults as $name=>$default){
             $values=array_column($rows,$name);
             $changed=0;$sparse=[];$prev=-1;
             foreach($values as $i=>$value){
@@ -31,6 +36,6 @@ final class ProfileCodec
             // for unknown GitHub metrics.
             $columns[$name]=$changed*5<=$count?['s'=>$sparse]:$values;
         }
-        return [array_column($rows,'id'),array_column($rows,'login'),$columns?:new \stdClass()];
+        return $columns?:new \stdClass();
     }
 }

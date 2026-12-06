@@ -479,3 +479,25 @@ unfinished seals, query order after index migration, density hysteresis,
 adaptive bounds, and publication invalidation on real visible changes.
 Production validation of recovery and the no-op branch still requires those
 conditions to occur; no live production failure is intentionally induced.
+
+
+## Schema 7: one ordered profile stream, country routes (2026-12-06)
+
+The old schema duplicated all accounts in hashed profile shards and in the
+worldwide alphabetic zero tail. The new schema stores one ordered profile
+stream in 2,048-row compressed columnar blocks. Cumulative per-metric zero
+counts locate the requested zero rank with binary search; lookup binary
+searches the case-insensitive last-login boundary of each block, including
+duplicate logins crossing boundaries. Dense unknown-location rankings reuse
+the global blocks. Sparse country zero tails are still materialized for
+bounded network reads. Positive ranks use column vectors and sparse defaults;
+no ranks are dropped and all exact values and IDs are retained. Browser
+decoding supports the preceding schema. Static country pages and a country
+directory provide stable routes with metric/page query parameters.
+
+Real 832,547-account checkpoint, same gzip level 6: old 28,591,655 payload
+bytes, 6,696 files, 20.76 s; new 18,732,620 bytes, 2,156 files, 17.65 s.
+All 512 ranking streams (8,335,952 rows) match exactly, and all 832,547
+profiles match source SQLite fields. Browser fixtures cover zero/positive
+page boundaries and duplicate logins crossing block boundaries. This is a
+sample benchmark, not a guarantee of fit for the complete future population.

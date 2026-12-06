@@ -2,6 +2,7 @@
 const $ = id => document.getElementById(id);
 const number = value => Number(value).toLocaleString();
 const root = new URL('../data/', document.currentScript.src);
+const siteRoot = new URL('../',document.currentScript.src);
 let manifest, sequence=0, rankingRequest, lookupRequest, lookupSequence=0;
 const chunkCache=new Map();
 const configured = document.querySelector('meta[name="atlas-data-url"]')?.content;
@@ -96,6 +97,57 @@ function profileRows(entries,name) {
     }
     return found;
 }
+function expandColumns(columns,defaults,n){
+    const expanded=Array.from({length:n},()=>({...defaults}));
+    for(const key of Object.keys(defaults)){
+        const values=columns[key];
+        if(values===undefined)continue;
+        if(Array.isArray(values)){
+            if(values.length!==n)throw new Error('Invalid column length');
+            values.forEach((value,i)=>expanded[i][key]=value);
+        }else{
+            const sparse=values.s;
+            if(!Array.isArray(sparse)||sparse.length%2)throw new Error('Invalid sparse column');
+            let i=-1;
+            for(let j=0;j<sparse.length;j+=2){
+                if(!Number.isInteger(sparse[j])||sparse[j]<1)throw new Error('Invalid sparse offset');
+                i+=sparse[j];
+                if(i>=n)throw new Error('Sparse offset out of bounds');
+                expanded[i][key]=sparse[j+1];
+            }
+        }
+    }
+    return expanded;
+}
+function decodeProfiles(data){
+    const [ids,logins,columns]=data;
+    if(ids.length!==logins.length)throw new Error('Invalid profile block');
+    return expandColumns(columns,manifest.profile_defaults,ids.length).map((r,i)=>({...r,id:ids[i],login:logins[i]}));
+}
+function decodeRanks(data){
+    const [logins,counts,columns]=data;
+    if(logins.length!==counts.length)throw new Error('Invalid rank block');
+    return expandColumns(columns,{country:'ZZ',bot:0,metrics_at:null,status:'pending'},logins.length)
+        .map((r,i)=>[logins[i],r.country,counts[i],Boolean(r.bot),r.metrics_at,r.status]);
+}
+async function lookupProfiles(name,signal){
+    if(manifest.profile_encoding==='ordered-columns-v1'){
+        const bounds=await cached('rank/world/profile-index.json',signal);
+        let lo=0,hi=bounds.length;
+        while(lo<hi){const mid=(lo+hi)>>1;if(bounds[mid]<name)lo=mid+1;else hi=mid;}
+        const rows=[];
+        for(let i=lo;i<bounds.length;i++){
+            const data=await cached('rank/world/profiles/'+(i+1)+'.json',signal);
+            rows.push(...data.filter(r=>r.login.toLowerCase()===name));
+            if(bounds[i]>name)break;
+        }
+        return rows;
+    }
+    const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(name));
+    const bucket=Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,'0')).join('').slice(0,manifest.profile_prefix||2);
+    try{return profileRows(await cached('users/'+bucket+'.json',signal),name);}
+    catch(error){if(error.message==='HTTP 404')return [];throw error;}
+}
 function el(tag,text,cls) {
     const node=document.createElement(tag);
     if(text!==undefined) node.textContent=text;
@@ -118,7 +170,11 @@ async function cached(path,signal) {
         chunkCache.delete(path);chunkCache.set(path,entry);
         return entry;
     }
-    const data=await get(path,signal);
+    let data=await get(path,signal);
+    if(manifest.schema>=7){
+        if(/^rank\/world\/profiles\/\d+\.json$/.test(path))data=decodeProfiles(data);
+        else if(/^rank\/[^/]+\/(commits|contributions|all_contributions|events|pushes|prs|issues|reviews)\/\d+\.json$/.test(path))data=decodeRanks(data);
+    }
     if(signal?.aborted)throw new DOMException('Aborted','AbortError');
     chunkCache.set(path,data);
     if(chunkCache.size>12)chunkCache.delete(chunkCache.keys().next().value);
@@ -170,6 +226,14 @@ async function rankingRows(region,metric,info,offset,size,signal) {
     if(stop<=positive||!info.zero_count)return rows;
     const begin=Math.max(0,offset-positive), end=stop-positive;
     const index=(await cached('rank/'+region+'/zero-index.json',signal))[metric];
+    if(info.zero_from_profiles){
+        const zeros=await indexedRows(index,begin,end,
+            chunk=>'rank/world/profiles/'+chunk+'.json',
+            row=>row[metric]===0&&(region==='world'||row.country===region),signal);
+        rows.push(...zeros.map(r=>[r.login,r.country,0,Boolean(r.bot),r.metrics_at,r.status]));
+        if(rows.length!==stop-offset)throw new Error('Incomplete ranking page');
+        return rows;
+    }
     const bit=manifest.zero_masks[metric];
     const source=info.zero_from_world?'world':region;
     const zeros=await indexedRows(index,begin,end,
@@ -182,7 +246,40 @@ async function rankingRows(region,metric,info,offset,size,signal) {
     return rows;
 }
 
-async function render() {
+function countryUrl(code){
+    return new URL(code==='world'?'./':'country/'+code.toLowerCase()+'/',siteRoot);
+}
+function routeState(){
+    const url=new URL(location.href);
+    const path=url.pathname.match(/\/country\/([a-z]{2})\/?$/i);
+    const candidate=path?path[1].toUpperCase():((url.searchParams.get('country')||'world').replace(/^[a-z]{2}$/,x=>x.toUpperCase()));
+    return {region:/^(?:[A-Z]{2}|world)$/.test(candidate)?candidate:'world',
+        metric:url.searchParams.get('metric'),page:Math.max(1,Number.parseInt(url.searchParams.get('page'),10)||1)};
+}
+function applyRoute(){
+    const state=routeState();
+    if(!manifest.regions[state.region]){
+        // Static country pages exist even when no account was resolved there.
+        manifest.regions[state.region]={name:document.querySelector('meta[name="atlas-country"]')?.content===state.region?document.title.split(' · ')[0]:state.region,metrics:Object.fromEntries(Object.keys(manifest.metrics).map(k=>[k,{count:0,pages:0,chunks:0}]))};
+        option($('region'),state.region,manifest.regions[state.region].name);
+    }
+    $('region').value=state.region;
+    $('metric').value=Object.prototype.hasOwnProperty.call(manifest.metrics,state.metric)?state.metric:(manifest.metrics_known?'commits':'events');
+    $('page').value=state.page;
+    const label=state.region==='world'?'Worldwide':manifest.regions[state.region].name;
+    document.title=label+' · CommitAtlas';
+    const heading=document.querySelector('.intro h1');if(heading&&state.region!=='world')heading.textContent=label+' — GitHub activity rankings';
+}
+function saveRoute(){
+    const region=$('region').value;
+    const url=countryUrl(region);
+    url.searchParams.set('metric',$('metric').value);
+    if(Number($('page').value)>1)url.searchParams.set('page',$('page').value);
+    if(url.href!==location.href)history.pushState(null,'',url);
+    document.title=(region==='world'?'Worldwide':manifest.regions[region].name)+' · CommitAtlas';
+    const heading=document.querySelector('.intro h1');if(heading)heading.textContent=(region==='world'?'Worldwide':manifest.regions[region].name)+' — GitHub activity rankings';
+}
+async function render(updateRoute=false) {
     const seq=++sequence;
     rankingRequest?.abort();
     rankingRequest=new AbortController();
@@ -192,6 +289,7 @@ async function render() {
     const page=Math.max(1,Math.min(max,parseInt($('page').value,10)||1));
     $('page').value=page;
     $('page').max=max;
+    if(updateRoute)saveRoute();
     $('prev').disabled=page<=1;
     $('next').disabled=page>=max;
     $('rows').replaceChildren();
@@ -205,7 +303,10 @@ async function render() {
             tr.append(el('td',number((page-1)*manifest.page_size+i+1)));
             const user=el('td');user.append(account(login));
             if(bot) user.append(el('span',' · bot','tag'));
-            tr.append(user,el('td',country==='ZZ'?'Unknown':country),el('td',number(value)));
+            const cell=el('td'),countryLink=el('a',country==='ZZ'?'Unknown':country);
+            countryLink.href=countryUrl(country).href;
+            cell.append(countryLink);
+            tr.append(user,cell,el('td',number(value)));
             tr.append(el('td',sampled?sampled.slice(0,10)+(status==='retry'?' · retry pending':''):'Pending'));
             $('rows').append(tr);
         }
@@ -226,17 +327,8 @@ $('lookup').addEventListener('submit',async event=>{
     target.replaceChildren(el('p','Looking up '+name+'…'));
     if(!/^[a-z0-9_-]+(?:\[bot\])?$/.test(name)) {target.replaceChildren(el('p','Invalid GitHub login.'));return;}
     try {
-        const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(name));
-        const bucket=Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,'0')).join('').slice(0,manifest.profile_prefix||2);
-        let entries;
-        try {entries=await cached('users/'+bucket+'.json',signal);}
-        catch(error){
-            // For schema 6, absence in the catalog indicates a missing shard.
-            // A listed object returning 404 instead indicates a publication race.
-            if(error.message==='HTTP 404')entries=null;else throw error;
-        }
+        const rows=await lookupProfiles(name,signal);
         if(seq!==lookupSequence||$('login').value.trim().toLowerCase()!==name)return;
-        const rows=entries?profileRows(entries,name):[];
         if(!rows.length){target.replaceChildren(el('p','Not discovered in this snapshot. This is not evidence of zero activity.'));return;}
         target.replaceChildren();
         if(rows.length>1)target.append(el('p','Multiple recorded accounts share this login. The identities are listed separately.'));
@@ -268,12 +360,13 @@ async function init() {
         if(reviewPending) $('coverage').textContent+=' Review counts are partial: '+number(reviewPending)+' processed hours await one-time correction.';
         $('region').replaceChildren();for(const [code,region] of Object.entries(manifest.regions))option($('region'),code,region.name);
         $('metric').replaceChildren();for(const [key,label] of Object.entries(manifest.metrics))option($('metric'),key,label);
-        $('metric').value=manifest.metrics_known?'commits':'events';
-        for(const id of ['region','metric'])$(id).addEventListener('change',()=>{$('page').value=1;render();});
-        $('prev').addEventListener('click',()=>{$('page').value=Number($('page').value)-1;render();});
-        $('next').addEventListener('click',()=>{$('page').value=Number($('page').value)+1;render();});
-        $('go').addEventListener('click',render);
-        $('page').addEventListener('keydown',e=>{if(e.key==='Enter')render();});
+        applyRoute();
+        for(const id of ['region','metric'])$(id).addEventListener('change',()=>{$('page').value=1;render(true);});
+        $('prev').addEventListener('click',()=>{$('page').value=Number($('page').value)-1;render(true);});
+        $('next').addEventListener('click',()=>{$('page').value=Number($('page').value)+1;render(true);});
+        $('go').addEventListener('click',()=>render(true));
+        $('page').addEventListener('keydown',e=>{if(e.key==='Enter')render(true);});
+        window.addEventListener('popstate',()=>{applyRoute();render();});
         await render();
     }catch(error){$('coverage').textContent='Dataset unavailable. '+error.message;}
 }

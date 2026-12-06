@@ -8,6 +8,7 @@ final class Exporter
 {
     public const PAGE_SIZE = 200;
     public const CHUNK_SIZE = 1000;
+    public const PROFILE_CHUNK_SIZE = 2048;
     private const METRICS = [
         'commits'=>'GitHub commits',
         'contributions'=>'GitHub public contributions',
@@ -67,10 +68,9 @@ final class Exporter
             COALESCE(d.events,0) AS events,COALESCE(d.pushes,0) AS pushes,COALESCE(d.prs,0) AS prs,COALESCE(d.issues,0) AS issues,COALESCE(d.reviews,0) AS reviews
             FROM actors a LEFT JOIN rolling d ON d.actor_id=a.id');
         $accounts=(int)$pdo->query('SELECT COUNT(*) FROM ranking')->fetchColumn();
-        $prefix=$accounts<500000?2:($accounts<8000000?3:4);
         $floor=$pdo->quote($start.'T00:00:00Z');
         $manifest=[
-            'schema'=>6,'profile_encoding'=>'sparse-columns-v1','profile_defaults'=>ProfileCodec::DEFAULTS,'version_block_size'=>AssetVersions::BLOCK_SIZE,'zero_masks'=>self::SHARED_ZEROS,'compression'=>$this->compress?'gzip':'none','gzip_level'=>$this->compress?$this->gzipLevel:null,'profile_prefix'=>$prefix,
+            'schema'=>7,'profile_encoding'=>'ordered-columns-v1','profile_chunk_size'=>self::PROFILE_CHUNK_SIZE,'rank_encoding'=>'columns-v1','profile_defaults'=>ProfileCodec::DEFAULTS,'version_block_size'=>AssetVersions::BLOCK_SIZE,'zero_masks'=>self::SHARED_ZEROS,'compression'=>$this->compress?'gzip':'none','gzip_level'=>$this->compress?$this->gzipLevel:null,
             'publication_fingerprint'=>getenv('ATLAS_PUBLICATION_FINGERPRINT')?:null,
             'publication_revision'=>getenv('GITHUB_SHA')?:null,
             'generated_at'=>gmdate('Y-m-d\TH:i:s\Z'),'page_size'=>self::PAGE_SIZE,'chunk_size'=>self::CHUNK_SIZE,
@@ -132,7 +132,11 @@ final class Exporter
                     foreach($buffers[$region] as $row)if($row[1]==='ZZ')++$n;
                     if($n){$prefixCount+=$n;$index[]=[$chunk,$prefixCount];}
                 }
-                $this->json("$dir/rank/$region/$metric/$chunk.json",$buffers[$region]);
+                $rows=$buffers[$region];
+                $fields=array_map(static fn($r)=>['country'=>$r[1],'bot'=>(int)$r[3],'metrics_at'=>$r[4],'status'=>$r[5]],$rows);
+                $this->json("$dir/rank/$region/$metric/$chunk.json",[
+                    array_column($rows,0),array_column($rows,2),ProfileCodec::columns($fields,['country'=>'ZZ','bot'=>0,'metrics_at'=>null,'status'=>'pending'])
+                ]);
                 $buffers[$region]=[];
             };
             $stmt=$pdo->query("SELECT login,country,$metric AS value,bot,metrics_at,status FROM ranking WHERE $where ORDER BY $metric DESC,login COLLATE NOCASE,id");
@@ -159,21 +163,7 @@ final class Exporter
                 $manifest['regions']['ZZ']['metrics'][$metric]['chunks']=count($index);
             }
         }
-        $this->writeSharedZeros($dir,$pdo,$regions,$manifest,$reuseZeros);
-        // Grow the number of lookup shards with the index; fetch only one shard per search.
-        $pdo->sqliteCreateFunction('login_bucket',static fn(string $login):string=>substr(hash('sha256',strtolower($login)),0,$prefix),1);
-        $stmt=$pdo->query('SELECT *,login_bucket(login) AS bucket FROM ranking ORDER BY bucket,login COLLATE NOCASE,id');
-        $bucket=null;$records=[];
-        while($row=$stmt->fetch()){
-            if($bucket!==null && $bucket!==$row['bucket']){
-                $this->json("$dir/users/$bucket.json",ProfileCodec::encode($records));
-                $records=[];
-            }
-            $bucket=$row['bucket'];
-            unset($row['bucket'],$row['status'],$row['bot']);
-            $records[]=$row;
-        }
-        if($bucket!==null)$this->json("$dir/users/$bucket.json",ProfileCodec::encode($records));
+        $this->writeProfilesAndZeros($dir,$pdo,$regions,$manifest,$reuseZeros);
         $manifest['asset_versions']=$this->versions->catalogs(fn(string $path,array $values):string=>$this->json("$dir/$path",$values));
         // The manifest and coverage remain ordinary JSON and document every source/checksum.
         $this->json("$dir/coverage.json",$pdo->query('SELECT h.*,s.raw_lines,s.invalid,s.duplicates,r.original_sha256,r.original_events,r.original_bytes,r.mirror_sha256,r.mirror_events,r.mirror_bytes,r.reconciled_at FROM hours h LEFT JOIN archive_stats s ON s.hour=h.hour LEFT JOIN archive_reconciliations r ON r.hour=h.hour WHERE h.hour>='.$floor.' ORDER BY h.hour')->fetchAll(),false);
@@ -181,7 +171,7 @@ final class Exporter
         $this->json("$dir/manifest.json",$manifest,false);
         return $manifest;
     }
-    private function writeSharedZeros(string $dir,\PDO $pdo,array $regions,array &$manifest,bool $reuseZZ):void
+    private function writeProfilesAndZeros(string $dir,\PDO $pdo,array $regions,array &$manifest,bool $reuseZZ):void
     {
         $buffers=[];$chunks=[];$totals=[];$index=[];
         foreach($regions as $region=>$label){
@@ -189,56 +179,70 @@ final class Exporter
             $totals[$region]=array_fill_keys(array_keys(self::SHARED_ZEROS),0);
             $index[$region]=array_fill_keys(array_keys(self::SHARED_ZEROS),[]);
         }
-        $flush=function(string $region) use($dir,$reuseZZ,&$buffers,&$chunks,&$totals,&$index):void{
+        $profile=[];$boundaries=[];
+        $countZeros=static function(array $rows,bool $unknownOnly=false):array{
+            $counts=array_fill_keys(array_keys(self::SHARED_ZEROS),0);
+            foreach($rows as $row){
+                if($unknownOnly&&$row['country']!=='ZZ')continue;
+                foreach(self::SHARED_ZEROS as $metric=>$bit)if((int)$row[$metric]===0)++$counts[$metric];
+            }
+            return $counts;
+        };
+        $recordCounts=static function(string $region,int $chunk,array $counts)use(&$index,&$totals):void{
+            foreach($counts as $metric=>$n){
+                if($n){$totals[$region][$metric]+=$n;$index[$region][$metric][]=[$chunk,$totals[$region][$metric]];}
+            }
+        };
+        $flushProfiles=function()use($dir,$reuseZZ,&$profile,&$boundaries,&$chunks,$countZeros,$recordCounts):void{
+            if(!$profile)return;
+            $chunk=++$chunks['world'];
+            $this->json("$dir/rank/world/profiles/$chunk.json",ProfileCodec::encode($profile));
+            $boundaries[]=strtolower($profile[count($profile)-1]['login']);
+            $recordCounts('world',$chunk,$countZeros($profile));
+            if($reuseZZ)$recordCounts('ZZ',$chunk,$countZeros($profile,true));
+            $profile=[];
+        };
+        $flushRegion=function(string $region)use($dir,&$buffers,&$chunks,$recordCounts):void{
             if(!$buffers[$region])return;
             $chunk=++$chunks[$region];
             $counts=array_fill_keys(array_keys(self::SHARED_ZEROS),0);
-            $unknown=$counts;
-            foreach($buffers[$region] as $row){
-                foreach(self::SHARED_ZEROS as $metric=>$bit){
-                    if(($row[5]&$bit)===0)continue;
-                    ++$counts[$metric];
-                    if($region==='world'&&$reuseZZ&&$row[1]==='ZZ')++$unknown[$metric];
-                }
-            }
-            foreach($counts as $metric=>$n){
-                if($n){
-                    $totals[$region][$metric]+=$n;
-                    $index[$region][$metric][]=[$chunk,$totals[$region][$metric]];
-                }
-                if($unknown[$metric]){
-                    $totals['ZZ'][$metric]+=$unknown[$metric];
-                    $index['ZZ'][$metric][]=[$chunk,$totals['ZZ'][$metric]];
-                }
-            }
+            foreach($buffers[$region] as $row)
+                foreach(self::SHARED_ZEROS as $metric=>$bit)if(($row[5]&$bit)!==0)++$counts[$metric];
+            $recordCounts($region,$chunk,$counts);
             $this->json("$dir/rank/$region/zero/$chunk.json",$buffers[$region]);
             $buffers[$region]=[];
         };
-        // Exactly the same secondary sort as each ordinary zero-valued tail.
-        $stmt=$pdo->query('SELECT login,country,bot,metrics_at,status,pushes,prs,issues,reviews,events FROM ranking
-            WHERE pushes=0 OR prs=0 OR issues=0 OR reviews=0 OR events=0 ORDER BY login COLLATE NOCASE,id');
+        // One ordered, complete identity/profile stream doubles as the
+        // alphabetic zero tail of the global and dense unknown-region rankings.
+        // Sparse regional zero tails are intentionally materialized: a country
+        // page must not fetch hundreds of global chunks for 200 rows.
+        $stmt=$pdo->query('SELECT * FROM ranking ORDER BY login COLLATE NOCASE,id');
         while($row=$stmt->fetch()){
+            $profile[]=$row;
+            if(count($profile)===self::PROFILE_CHUNK_SIZE)$flushProfiles();
+            $region=$row['country'];
+            if($reuseZZ&&$region==='ZZ')continue;
             $mask=0;
             foreach(self::SHARED_ZEROS as $metric=>$bit)if((int)$row[$metric]===0)$mask|=$bit;
-            $record=[$row['login'],$row['country'],(bool)$row['bot'],$row['metrics_at'],$row['status'],$mask];
-            foreach(['world',$row['country']] as $region){
-                if($reuseZZ&&$region==='ZZ')continue;
-                $buffers[$region][]=$record;
-                if(count($buffers[$region])===self::CHUNK_SIZE)$flush($region);
-            }
+            if(!$mask)continue;
+            $buffers[$region][]=[$row['login'],$region,(bool)$row['bot'],$row['metrics_at'],$row['status'],$mask];
+            if(count($buffers[$region])===self::CHUNK_SIZE)$flushRegion($region);
         }
+        $flushProfiles();
+        $this->json("$dir/rank/world/profile-index.json",$boundaries);
+        $manifest['profile_chunks']=count($boundaries);
         foreach($regions as $region=>$label){
-            $flush($region);
-            if($chunks[$region]>0||($reuseZZ&&$region==='ZZ'))$this->json("$dir/rank/$region/zero-index.json",$index[$region]);
+            if($region!=='world')$flushRegion($region);
+            $shared=$region==='world'||($reuseZZ&&$region==='ZZ');
+            if($chunks[$region]>0||$shared)$this->json("$dir/rank/$region/zero-index.json",$index[$region]);
             foreach(self::SHARED_ZEROS as $metric=>$bit){
                 $info=&$manifest['regions'][$region]['metrics'][$metric];
                 $info['zero_count']=$totals[$region][$metric];
-                if($reuseZZ&&$region==='ZZ')$info['zero_from_world']=true;
+                if($shared)$info['zero_from_profiles']=true;
                 $info['count']+=$info['zero_count'];
                 $info['pages']=(int)ceil($info['count']/self::PAGE_SIZE);
                 unset($info);
             }
         }
     }
-
 }
