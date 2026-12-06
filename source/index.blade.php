@@ -5,10 +5,10 @@
     <h1>Every contribution counts.</h1>
     <p>Explore public developer activity without a minimum follower count or maximum contribution threshold. The index grows incrementally; missing data is not zero activity.</p>
 </section>
-<section aria-label="Coverage" class="stats">
+<section id="summary" aria-label="Worldwide summary" class="stats">
     <div><span>Accounts discovered</span><strong id="accounts">—</strong></div>
     <div><span>GitHub counts available</span><strong id="known">—</strong></div>
-    <div><span>Archive hours processed</span><strong id="hours">—</strong></div>
+    <div><span id="activity-label">Archive hours processed</span><strong id="hours">—</strong></div>
 </section>
 <p id="coverage" class="notice" role="status">Loading coverage metadata…</p>
 <section class="panel">

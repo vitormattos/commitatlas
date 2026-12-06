@@ -7,7 +7,7 @@ import {gzipSync} from 'node:zlib';
 const plain=await fs.readFile(new URL('../source/assets/site.js',import.meta.url),'utf8');
 const end=plain.indexOf("$('lookup').addEventListener");
 assert.ok(end>0);
-const program=plain.slice(0,end)+'\nthis.setManifest=m=>{manifest=m;chunkCache.clear();catalogCache.clear();};this.api={get,cached,profileRows,rankingRows,versionGroup,lookupProfiles,decodeRanks,decodeProfiles,countryUrl,routeState,navigateRegion,account};';
+const program=plain.slice(0,end)+'\nthis.setManifest=m=>{manifest=m;chunkCache.clear();catalogCache.clear();};this.api={get,cached,profileRows,rankingRows,versionGroup,lookupProfiles,decodeRanks,decodeProfiles,countryUrl,routeState,navigateRegion,account,regionSummary,renderSummary};';
 const encode=value=>Buffer.from(JSON.stringify(value));
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex').slice(0,32);
 const payloads=new Map();
@@ -155,3 +155,47 @@ assert.equal(profile.tag,'span','Ambiguous logins must not link to an unverified
 assert.equal(profile.children[0].children[1].src,'https://avatars.githubusercontent.com/u/583231?s=64&v=4');
 assert.equal(ctx.api.account('invalid/path').children[0].children.length,1,'Invalid avatar path must use local fallback');
 console.log('Avatar tests passed: lazy CDN loading, numeric profile identity, accessibility, and fallback.');
+
+const regionFixture={
+    accounts:1000,metrics_known:400,profiles_checked:800,countries_resolved:100,
+    archive:[{source:'gharchive',hours:3000}],generated_at:'fixture',
+    window_start:'2025-12-06',window_end:'2026-12-06',window_end_exclusive:true,current_day_hours:12,
+    regions:{
+        world:{name:'Worldwide',metrics:{events:{count:1000,positive_count:700},commits:{count:400}}},
+        BR:{name:'Brazil',metrics:{events:{count:60,positive_count:42},commits:{count:21}}},
+        GB:{name:'United Kingdom',metrics:{events:{count:40,zero_count:10},commits:{count:15}}},
+        ZZ:{name:'Unknown / unresolved location',metrics:{events:{count:900,positive_count:628},commits:{count:364}}},
+        PT:{name:'Portugal',metrics:{events:{count:0},commits:{count:0}}}
+    }
+};
+ctx.setManifest(regionFixture);
+const elements=Object.fromEntries(['summary','accounts','known','hours','activity-label','coverage'].map(id=>[id,{textContent:'',setAttribute(key,value){this[key]=value;}}]));
+ctx.document.getElementById=id=>elements[id];
+const {regionSummary,renderSummary}=ctx.api;
+renderSummary('BR');
+assert.equal(elements.summary['aria-label'],'Brazil summary');
+assert.equal(elements.accounts.textContent,'60');
+assert.equal(elements.known.textContent,'21');
+assert.equal(elements.hours.textContent,'42');
+assert.equal(elements['activity-label'].textContent,'Accounts with observed activity');
+assert.ok(elements.coverage.textContent.includes('39 accounts awaiting'));
+assert.ok(elements.coverage.textContent.includes('35%'));
+assert.ok(!elements.coverage.textContent.includes('3,000 archive hours'));
+assert.ok(!elements.coverage.textContent.includes('800 locations checked'));
+renderSummary('GB');
+assert.equal(elements.accounts.textContent,'40');
+assert.equal(elements.hours.textContent,'30');
+renderSummary('PT');
+assert.equal(elements.accounts.textContent,'0');
+assert.equal(elements.known.textContent,'0');
+assert.equal(elements.hours.textContent,'0');
+assert.ok(elements.coverage.textContent.includes('No accounts assigned'));
+assert.equal(regionSummary(regionFixture,'ZZ').total,900);
+assert.equal(regionSummary(regionFixture,'XX').total,0);
+assert.equal(regionSummary(regionFixture,'world').total,1000);
+renderSummary('world');
+assert.equal(elements.accounts.textContent,(1000).toLocaleString());
+assert.equal(elements.known.textContent,'400');
+assert.equal(elements.hours.textContent,(3000).toLocaleString());
+assert.equal(elements['activity-label'].textContent,'Archive hours processed');
+console.log('Regional summary tests passed: local totals, pending/fresh coverage context, empty and unresolved regions, global-only archive coverage.');

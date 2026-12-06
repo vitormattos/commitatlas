@@ -31,6 +31,8 @@ foreach($regions as $code=>$name){
     $page=str_replace('<title>CommitAtlas</title>',"<title>$title</title>\n    <meta name=\"atlas-country\" content=\"$code\">",$html);
     $page=preg_replace('~<meta name="description" content="[^"]*">~','<meta name="description" content="'.$description.'">',$page,1);
     $page=str_replace('<h1>Every contribution counts.</h1>','<h1>'.$escape($name).' — GitHub activity rankings</h1>',$page);
+    $page=str_replace('aria-label="Worldwide summary"','aria-label="'.$escape($name).' summary"',$page);
+    $page=str_replace('id="activity-label">Archive hours processed','id="activity-label">Accounts with observed activity',$page);
     if(file_put_contents($path.'/index.html',$page)!==strlen($page))throw new RuntimeException('Cannot write country page');
     $links[]='<li><a href="'.$escape($base.'/'.$slug.'/').'">'.$escape($name).' ('.$code.')</a></li>';
     $redirect($dir.'/country/'.$slug,$base.'/'.$slug.'/');

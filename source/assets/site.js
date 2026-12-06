@@ -278,6 +278,55 @@ function routeState(){
     return {region:/^(?:[A-Z]{2}|world)$/.test(candidate)?candidate:'world',
         metric:url.searchParams.get('metric'),page:Math.max(1,Number.parseInt(url.searchParams.get('page'),10)||1)};
 }
+// All regional account counts come from the same manifest ranking counts.
+// Archive hours describe shared source coverage, not a country's activity.
+function regionSummary(data,code){
+    const region=data.regions[code];
+    const events=region?.metrics?.events;
+    const world=code==='world';
+    const total=world?Number(data.accounts):Number(events?.count??0);
+    const known=world?Number(data.metrics_known):Number(region?.metrics?.commits?.count??0);
+    const active=events?.positive_count??(events?.zero_count!==undefined?total-events.zero_count:null);
+    return {
+        label:world?'Worldwide':region?.name??code,
+        total,known,pending:Math.max(0,total-known),
+        active:total===0?0:active,
+        sampled:total?known/total*100:0,
+        world
+    };
+}
+function renderSummary(code){
+    const summary=regionSummary(manifest,code);
+    $('summary').setAttribute('aria-label',summary.label+' summary');
+    $('accounts').textContent=number(summary.total);
+    $('known').textContent=number(summary.known);
+    let coverage;
+    if(summary.world){
+        const hours=manifest.archive.reduce((n,s)=>n+Number(s.hours),0);
+        $('activity-label').textContent='Archive hours processed';
+        $('hours').textContent=number(hours);
+        const sources=manifest.archive.map(s=>s.source+': '+number(s.hours)+'h').join(' / ');
+        coverage='Partial worldwide index · '+number(summary.pending)+' accounts awaiting GitHub metrics · '+number(hours)+' archive hours processed ('+sources+'; source gaps possible).';
+        if(manifest.countries_resolved!==undefined)coverage+=' '+number(manifest.profiles_checked)+' locations checked; '+number(manifest.countries_resolved??0)+' accounts assigned a country.';
+        const weak=manifest.archive_quality?.legacy_hours_after_mirror_start;
+        if(weak)coverage+=' '+weak+' older low-fidelity hours await source verification.';
+        const reviewPending=manifest.archive_quality?.review_hours_pending;
+        if(reviewPending)coverage+=' Review counts are partial: '+number(reviewPending)+' processed hours await one-time correction.';
+    }else{
+        $('activity-label').textContent='Accounts with observed activity';
+        $('hours').textContent=summary.active===null?'—':number(summary.active);
+        coverage=summary.label+' · '+number(summary.pending)+' accounts awaiting GitHub metrics.';
+        if(summary.total)coverage+=' '+summary.sampled.toLocaleString(undefined,{maximumFractionDigits:2})+'% of indexed accounts have annual GitHub metrics.';
+        else coverage+=' No accounts assigned to this region yet.';
+        coverage+=' Regional counts use resolved profile locations, not event locations or citizenship. Source coverage is shared and incomplete; missing activity is not proof of inactivity.';
+        if(manifest.archive_quality?.review_hours_pending)coverage+=' Review counts remain partial while the shared sources are corrected.';
+    }
+    if(manifest.window_end_exclusive){
+        coverage+=' UTC window: '+manifest.window_start+' through '+manifest.window_end+' (exclusive).';
+        if(summary.world)coverage+=' '+number(manifest.current_day_hours||0)+' current-day archive hours staged for the next UTC day.';
+    }
+    $('coverage').textContent=coverage+' Generated '+manifest.generated_at+'.';
+}
 function applyRoute(){
     const state=routeState();
     if(!manifest.regions[state.region]){
@@ -291,6 +340,7 @@ function applyRoute(){
     const label=state.region==='world'?'Worldwide':manifest.regions[state.region].name;
     document.title=label+' · CommitAtlas';
     const heading=document.querySelector('.intro h1');if(heading)heading.textContent=label+' — GitHub activity rankings';
+    renderSummary(state.region);
 }
 function saveRoute(){
     const region=$('region').value;
@@ -369,18 +419,6 @@ $('lookup').addEventListener('submit',async event=>{
 async function init() {
     try{
         manifest=await get('manifest.json');
-        $('accounts').textContent=number(manifest.accounts);
-        $('known').textContent=number(manifest.metrics_known);
-        const hours=manifest.archive.reduce((n,s)=>n+Number(s.hours),0);
-        $('hours').textContent=number(hours);
-        const sources=manifest.archive.map(s=>s.source+': '+number(s.hours)+'h').join(' / ');
-        $('coverage').textContent='Partial index · '+number(manifest.accounts-manifest.metrics_known)+' accounts awaiting GitHub metrics · '+number(hours)+' archive hours processed ('+sources+'; source gaps possible) · generated '+manifest.generated_at+'.';
-        if(manifest.window_end_exclusive) $('coverage').textContent+=' UTC window: '+manifest.window_start+' through '+manifest.window_end+' (exclusive); '+number(manifest.current_day_hours||0)+' current-day archive hours staged for the next UTC day.';
-        if(manifest.countries_resolved!==undefined) $('coverage').textContent+=' '+number(manifest.profiles_checked)+' locations checked; '+number(manifest.countries_resolved??0)+' accounts assigned a country.';
-        const weak=manifest.archive_quality?.legacy_hours_after_mirror_start;
-        if(weak) $('coverage').textContent+=' '+weak+' older low-fidelity hours await source verification.';
-        const reviewPending=manifest.archive_quality?.review_hours_pending;
-        if(reviewPending) $('coverage').textContent+=' Review counts are partial: '+number(reviewPending)+' processed hours await one-time correction.';
         $('region').replaceChildren();for(const [code,region] of Object.entries(manifest.regions))option($('region'),code,region.name);
         $('metric').replaceChildren();for(const [key,label] of Object.entries(manifest.metrics))option($('metric'),key,label);
         applyRoute();
