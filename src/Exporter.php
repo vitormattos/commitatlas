@@ -8,7 +8,7 @@ final class Exporter
 {
     public const PAGE_SIZE = 200;
     public const CHUNK_SIZE = 1000;
-    public const PROFILE_CHUNK_SIZE = 2048;
+    public const PROFILE_CHUNK_SIZE = 4096;
     private const METRICS = [
         'commits'=>'GitHub commits',
         'contributions'=>'GitHub public contributions',
@@ -83,6 +83,7 @@ final class Exporter
             'profiles_checked'=>(int)$pdo->query('SELECT COUNT(profile_at) FROM actors')->fetchColumn(),
             'countries_resolved'=>(int)$pdo->query("SELECT COUNT(*) FROM ranking WHERE country!='ZZ'")->fetchColumn(),
             'rest_cursor'=>(int)$this->db->meta('users_since','0'),
+            'geo_estimates'=>array_map(static fn($e)=>['candidates'=>(int)$e['candidates'],'checked_at'=>gmdate('Y-m-d\\TH:i:s\\Z',(int)$e['checked_at']),'terms'=>(int)$e['terms']],json_decode($this->db->meta('geo_estimates','{}'),true)?:[]),
             'archive'=>$pdo->query('SELECT source,COUNT(*) AS hours,SUM(events) AS events,MIN(hour) AS first_hour,MAX(hour) AS last_hour FROM hours WHERE hour>='.$floor.' AND hour<'.$ceiling.' GROUP BY source ORDER BY source')->fetchAll(),
             'archive_failures'=>(int)$pdo->query('SELECT COUNT(*) FROM archive_failures WHERE hour>='.$floor)->fetchColumn(),
             'archive_target_hours'=>365*24,

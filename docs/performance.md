@@ -772,3 +772,48 @@ retain no raw archive copies or additional historical metrics beyond
 the production checkpoint. Exact global annual GraphQL coverage in
 24 hours remains unproven: the 30.7M-account snapshot would require
 roughly 355 verified samples/s even without further discovery.
+
+## Grouped geographic discovery and larger profile blocks (2026-12-07)
+
+Upstream: committers.top (MIT), revision
+31adfc4102ca65454514a5aefcaeedde444c19d4, presets.go.
+The complete source preset data and original license notice are retained
+under config/geo/: 150 country/territory presets (1,673 include entries)
+and 47 terms from two cross-border presets. Localized country names,
+accent variants and additional Brazilian municipalities supplement the
+import. All include entries are search hints; exclusions are used for
+disambiguation, not to remove accounts from discovery. Conflicting
+locations and ambiguous cross-border declarations remain unknown.
+
+Three paired live tests using 41 Brazil terms returned identical identities
+and locations for 217 accounts: direct grouped GraphQL search took 5.537 s
+and 3 calls, versus REST search plus verification at 7.139 s and 8 calls.
+A live 130-term US query also succeeded. The expanded BR query returned
+645,565 candidates (129 terms). A targeted smoke test processed 700
+distinct profiles in 8 calls / 20.18 s, resolving 660 to BR, 3 to other
+countries and 37 to unknown. Candidate estimates are not verified country
+totals and can overlap.
+
+Version 2 uses bounded creation-date intervals, opaque page cursors,
+expected counts and up to 1,000 IDs to detect cross-page repetition.
+Small candidate populations use one whole-history interval. Oversized or
+drifting intervals are narrowed without skipping earlier dates. Every
+fourth request reserves round-robin service; other requests finish active
+page intervals or favor large waiting populations. The old term-specific
+cursors restart once, while existing identities and metrics remain intact.
+Search is serial with at least 2.5 s between starts and shared cooldowns.
+The geography lane now has up to 600 seconds / 240 calls within the
+existing 2,700-second API budget, trading some annual sampling time for
+geographic coverage. Search index churn and ambiguous locations prevent
+a guarantee of exhaustive identification.
+
+On the same 832,547-account real checkpoint (gzip 9), profile dictionary
+blocks of 4,096 rather than 2,048 rows reduced publication size from
+15,293,095 to 13,737,044 bytes (-10.2%), files from 2,156 to 1,951,
+and export time from 21.82 to 20.89 s. The 8,192-row option was smaller
+(12,987,687 bytes) but slower (27.70 s) and increases individual
+client reads further. Adopt 4,096, retain the same schema and three-block
+rank-reference bound. All 832,547 decoded profiles and 8,335,952 positions
+across 512 ranking streams, including zero tails, matched exactly.
+Full-scale storage savings and end-to-end geography throughput remain
+to be verified on GitHub Actions.

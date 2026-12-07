@@ -159,6 +159,7 @@ console.log('Avatar tests passed: lazy CDN loading, numeric profile identity, ac
 const regionFixture={
     accounts:1000,metrics_known:400,profiles_checked:800,countries_resolved:100,
     archive:[{source:'gharchive',hours:3000}],generated_at:'fixture',
+    geo_estimates:{BR:{candidates:645565,terms:129,checked_at:'2026-12-07T21:33:42Z'}},
     window_start:'2025-12-06',window_end:'2026-12-06',window_end_exclusive:true,current_day_hours:12,
     regions:{
         world:{name:'Worldwide',metrics:{events:{count:1000,positive_count:700},commits:{count:400}}},
@@ -182,6 +183,8 @@ assert.ok(elements.coverage.textContent.includes('39 accounts awaiting'));
 assert.ok(elements.coverage.textContent.includes('35%'));
 assert.ok(elements.coverage.textContent.includes('13 of 21 official samples'));
 assert.ok(elements.coverage.textContent.includes('5 due for refresh'));
+assert.ok(elements.coverage.textContent.includes((645565).toLocaleString()+' candidate accounts'));
+assert.ok(elements.coverage.textContent.includes('not a verified country total'));
 assert.ok(!elements.coverage.textContent.includes('3,000 archive hours'));
 assert.ok(!elements.coverage.textContent.includes('800 locations checked'));
 renderSummary('GB');
@@ -200,6 +203,7 @@ assert.equal(elements.accounts.textContent,(1000).toLocaleString());
 assert.equal(elements.known.textContent,'400');
 assert.equal(elements.hours.textContent,(3000).toLocaleString());
 assert.equal(elements['activity-label'].textContent,'Archive hours processed');
+assert.ok(!elements.coverage.textContent.includes('candidate accounts'));
 console.log('Regional summary tests passed: local totals, pending/fresh coverage context, empty and unresolved regions, global-only archive coverage.');
 
 ctx.setManifest({...schema7,schema:8,accounts:5,profile_chunk_size:2,chunk_size:1000});

@@ -1,0 +1,2817 @@
+{
+  "source": "https://github.com/ashkulz/committers.top",
+  "revision": "31adfc4102ca65454514a5aefcaeedde444c19d4",
+  "path": "presets.go",
+  "license": "MIT",
+  "countries": {
+    "AE": {
+      "preset": "uae",
+      "title": "United Arab Emirates",
+      "include": [
+        "uae",
+        "emirates",
+        "dubai",
+        "abu+dhabi",
+        "sharjah",
+        "al+ain",
+        "ajman"
+      ],
+      "exclude": []
+    },
+    "AF": {
+      "preset": "afghanistan",
+      "title": "Afghanistan",
+      "include": [
+        "afghanistan",
+        "kabul",
+        "kandahar",
+        "herat",
+        "mazar-e-sharif",
+        "jalalabad",
+        "ghazni",
+        "nangarhar",
+        "khost",
+        "zabul",
+        "helmand",
+        "parwan",
+        "farah",
+        "kunar",
+        "wardak",
+        "baghlan",
+        "kunduz",
+        "takhar",
+        "paktia",
+        "paktika"
+      ],
+      "exclude": []
+    },
+    "AL": {
+      "preset": "albania",
+      "title": "Albania",
+      "include": [
+        "albania",
+        "tirana",
+        "durres",
+        "vlore",
+        "elbasan",
+        "shkoder"
+      ],
+      "exclude": []
+    },
+    "AM": {
+      "preset": "armenia",
+      "title": "Armenia",
+      "include": [
+        "armenia",
+        "yerevan",
+        "gyumri",
+        "vanadzor",
+        "vagharshapat",
+        "abovyan",
+        "kapan",
+        "hrazdan",
+        "armavir",
+        "artashat",
+        "ijevan",
+        "gavar",
+        "goris",
+        "dilijan",
+        "stepanakert",
+        "martuni",
+        "sisian",
+        "alaverdi",
+        "stepanavan",
+        "berd"
+      ],
+      "exclude": []
+    },
+    "AO": {
+      "preset": "angola",
+      "title": "Angola",
+      "include": [
+        "angola",
+        "luanda",
+        "huambo",
+        "lobito",
+        "benguela"
+      ],
+      "exclude": []
+    },
+    "AR": {
+      "preset": "argentina",
+      "title": "Argentina",
+      "include": [
+        "argentina",
+        "buenos+aires",
+        "cordoba",
+        "rosario",
+        "mendoza",
+        "la+plata",
+        "tucuman",
+        "mar+del+plata",
+        "salta",
+        "resistencia"
+      ],
+      "exclude": []
+    },
+    "AT": {
+      "preset": "austria",
+      "title": "Austria",
+      "include": [
+        "austria",
+        "österreich",
+        "vienna",
+        "wien",
+        "graz",
+        "linz",
+        "salzburg",
+        "innsbruck",
+        "klagenfurt",
+        "villach",
+        "wels",
+        "pölten",
+        "poelten",
+        "polten",
+        "dornbirn",
+        "wiener+neustadt",
+        "steyr",
+        "feldkirch",
+        "bregenz",
+        "leonding",
+        "klosterneuburg",
+        "baden+bei+wien",
+        "traun",
+        "wolfsberg",
+        "leoben",
+        "eisenstadt"
+      ],
+      "exclude": []
+    },
+    "AU": {
+      "preset": "australia",
+      "title": "Australia",
+      "include": [
+        "australia",
+        "sydney",
+        "melbourne",
+        "brisbane",
+        "perth",
+        "adelaide",
+        "canberra",
+        "hobart"
+      ],
+      "exclude": []
+    },
+    "AZ": {
+      "preset": "azerbaijan",
+      "title": "Azerbaijan",
+      "include": [
+        "azerbaijan",
+        "baku",
+        "sumqayit",
+        "ganja",
+        "lankaran"
+      ],
+      "exclude": []
+    },
+    "BA": {
+      "preset": "bosnia and herzegovina",
+      "title": "Bosnia and Herzegovina",
+      "include": [
+        "sarajevo",
+        "banja+luka",
+        "tuzla",
+        "zenica",
+        "bijeljina",
+        "mostar",
+        "prijedor",
+        "brcko",
+        "doboj",
+        "cazin"
+      ],
+      "exclude": []
+    },
+    "BD": {
+      "preset": "bangladesh",
+      "title": "Bangladesh",
+      "include": [
+        "bangladesh",
+        "dhaka",
+        "chittagong",
+        "khulna",
+        "rajshahi",
+        "barisal",
+        "sylhet",
+        "rangpur",
+        "comilla",
+        "gazipur"
+      ],
+      "exclude": []
+    },
+    "BE": {
+      "preset": "belgium",
+      "title": "Belgium",
+      "include": [
+        "belgium",
+        "antwerp",
+        "ghent",
+        "charleroi",
+        "liege",
+        "brussels",
+        "belgique"
+      ],
+      "exclude": []
+    },
+    "BF": {
+      "preset": "burkina faso",
+      "title": "Burkina Faso",
+      "include": [
+        "burkina+faso",
+        "Ouagadougou",
+        "Bobo-Dioulasso",
+        "Koudougou",
+        "Banfora",
+        "Ouahigouya",
+        "Pouytenga",
+        "Kaya",
+        "Tenkodogo",
+        "Fada+N'gourma",
+        "Houndé"
+      ],
+      "exclude": []
+    },
+    "BG": {
+      "preset": "bulgaria",
+      "title": "Bulgaria",
+      "include": [
+        "bulgaria",
+        "sofia",
+        "plovdiv",
+        "varna",
+        "burgas",
+        "ruse",
+        "stara+zagora",
+        "pleven"
+      ],
+      "exclude": []
+    },
+    "BH": {
+      "preset": "bahrain",
+      "title": "Bahrain",
+      "include": [
+        "bahrain",
+        "manama",
+        "muharraq",
+        "riffa",
+        "hamad+town",
+        "isa+town"
+      ],
+      "exclude": []
+    },
+    "BI": {
+      "preset": "burundi",
+      "title": "Burundi",
+      "include": [
+        "burundi",
+        "bujumbura",
+        "gitega"
+      ],
+      "exclude": []
+    },
+    "BJ": {
+      "preset": "benin",
+      "title": "Benin",
+      "include": [
+        "benin",
+        "cotonou",
+        "porto-novo",
+        "abomey"
+      ],
+      "exclude": []
+    },
+    "BO": {
+      "preset": "bolivia",
+      "title": "Bolivia",
+      "include": [
+        "bolivia",
+        "santa+cruz+de+la+sierra",
+        "el+alto",
+        "la+paz",
+        "cochabamba",
+        "oruro",
+        "sucre"
+      ],
+      "exclude": []
+    },
+    "BR": {
+      "preset": "brazil",
+      "title": "Brazil",
+      "include": [
+        "brazil",
+        "brasil",
+        "são+paulo",
+        "brasília",
+        "salvador",
+        "fortaleza",
+        "belém",
+        "belo+horizonte",
+        "manaus",
+        "curitiba",
+        "recife",
+        "rio+de+janeiro",
+        "maceió",
+        "aracaju",
+        "porto+alegre",
+        "florianópolis",
+        "acre",
+        "alagoas",
+        "amapá",
+        "amazonas",
+        "bahia",
+        "ceará",
+        "distrito+federal",
+        "espírito+santo",
+        "goiás",
+        "maranhão",
+        "mato+grosso",
+        "mato+grosso+do+sul",
+        "minas+gerais",
+        "pará",
+        "paraíba",
+        "paraná",
+        "pernambuco",
+        "piauí",
+        "rio+grande+do+norte",
+        "rio+grande+do+sul",
+        "rondônia",
+        "roraima",
+        "santa+catarina",
+        "sergipe",
+        "tocantins"
+      ],
+      "exclude": []
+    },
+    "BS": {
+      "preset": "the bahamas",
+      "title": "The Bahamas",
+      "include": [
+        "Bahamas"
+      ],
+      "exclude": []
+    },
+    "BW": {
+      "preset": "botswana",
+      "title": "Botswana",
+      "include": [
+        "botswana",
+        "gaborone",
+        "francistown"
+      ],
+      "exclude": []
+    },
+    "BY": {
+      "preset": "belarus",
+      "title": "Belarus",
+      "include": [
+        "belarus",
+        "minsk",
+        "brest,belarus",
+        "grodno",
+        "gomel",
+        "vitebsk",
+        "mogilev",
+        "slutsk",
+        "borisov",
+        "pinsk",
+        "baranovichi",
+        "bobruisk",
+        "soligorsk"
+      ],
+      "exclude": []
+    },
+    "CA": {
+      "preset": "canada",
+      "title": "Canada",
+      "include": [
+        "canada",
+        "ottawa",
+        "edmonton",
+        "winnipeg",
+        "vancouver",
+        "toronto",
+        "quebec",
+        "montreal",
+        "mississauga",
+        "calgary"
+      ],
+      "exclude": []
+    },
+    "CD": {
+      "preset": "congo kinshasa",
+      "title": "Democratic Republic of the Congo",
+      "include": [
+        "congo+kinshasa",
+        "drc",
+        "cod",
+        "kinshasa",
+        "lubumbashi",
+        "bukavu",
+        "kananga",
+        "goma",
+        "mbuji+mayi",
+        "likasi",
+        "kolwezi",
+        "kalemie",
+        "uvira",
+        "matadi",
+        "moba",
+        "kamina",
+        "kabalo",
+        "fungurume"
+      ],
+      "exclude": []
+    },
+    "CG": {
+      "preset": "congo brazzaville",
+      "title": "Republic of the Congo",
+      "include": [
+        "congo+brazza",
+        "cog",
+        "brazzaville",
+        "djambala",
+        "pointe+noire",
+        "sibiti",
+        "owando",
+        "madingou",
+        "loango",
+        "kinkala",
+        "impfondo",
+        "dolisie"
+      ],
+      "exclude": []
+    },
+    "CH": {
+      "preset": "switzerland",
+      "title": "Switzerland",
+      "include": [
+        "switzerland",
+        "zurich",
+        "zürich",
+        "geneva",
+        "basel",
+        "lausanne",
+        "bern",
+        "winterthur",
+        "lucerne",
+        "gallen",
+        "lugano",
+        "biel",
+        "thun"
+      ],
+      "exclude": []
+    },
+    "CI": {
+      "preset": "ivory coast",
+      "title": "Ivory Coast",
+      "include": [
+        "ivory",
+        "abidjan",
+        "bouaké",
+        "daloa",
+        "yamoussoukro"
+      ],
+      "exclude": []
+    },
+    "CL": {
+      "preset": "chile",
+      "title": "Chile",
+      "include": [
+        "chile",
+        "Santiago",
+        "Valparaíso",
+        "Concepción",
+        "La+Serena",
+        "Antofagasta",
+        "Temuco",
+        "Rancagua",
+        "Talca",
+        "Arica",
+        "Chillán"
+      ],
+      "exclude": []
+    },
+    "CM": {
+      "preset": "cameroon",
+      "title": "Cameroon",
+      "include": [
+        "cameroon",
+        "Douala",
+        "Yaoundé",
+        "Bafoussam",
+        "Bamenda",
+        "Garoua",
+        "Maroua",
+        "Ngaoundéré",
+        "Kumba",
+        "Nkongsamba",
+        "Buea"
+      ],
+      "exclude": []
+    },
+    "CN": {
+      "preset": "china",
+      "title": "China",
+      "include": [
+        "china",
+        "中国",
+        "guangzhou",
+        "shanghai",
+        "beijing",
+        "hangzhou"
+      ],
+      "exclude": []
+    },
+    "CO": {
+      "preset": "colombia",
+      "title": "Colombia",
+      "include": [
+        "colombia",
+        "bogota",
+        "medellin",
+        "cali",
+        "barranquilla",
+        "cartagena",
+        "cucuta",
+        "bucaramanga",
+        "ibague",
+        "soledad",
+        "pereira",
+        "santa+marta"
+      ],
+      "exclude": []
+    },
+    "CR": {
+      "preset": "costa rica",
+      "title": "Costa Rica",
+      "include": [
+        "costa+rica",
+        "san+josé",
+        "alajuela",
+        "cartago",
+        "heredia",
+        "guanacaste",
+        "puntarenas",
+        "limón"
+      ],
+      "exclude": []
+    },
+    "CU": {
+      "preset": "cuba",
+      "title": "Cuba",
+      "include": [
+        "cuba",
+        "havana",
+        "santiago+de+cuba",
+        "camaguey",
+        "holguin",
+        "guantanamo",
+        "bayamo"
+      ],
+      "exclude": []
+    },
+    "CY": {
+      "preset": "cyprus",
+      "title": "Cyprus",
+      "include": [
+        "cyprus",
+        "nicosia",
+        "lefkosia",
+        "limassol",
+        "lemessos",
+        "larnaka",
+        "paphos"
+      ],
+      "exclude": []
+    },
+    "CZ": {
+      "preset": "czech republic",
+      "title": "Czech Republic",
+      "include": [
+        "czech",
+        "czechia",
+        "ceska",
+        "prague",
+        "budejovice",
+        "plzen",
+        "karlovy",
+        "ostrava",
+        "brno"
+      ],
+      "exclude": []
+    },
+    "DE": {
+      "preset": "germany",
+      "title": "Germany",
+      "include": [
+        "germany",
+        "deutschland",
+        "berlin",
+        "frankfurt",
+        "munich",
+        "münchen",
+        "hamburg",
+        "cologne",
+        "köln"
+      ],
+      "exclude": []
+    },
+    "DK": {
+      "preset": "denmark",
+      "title": "Denmark",
+      "include": [
+        "denmark",
+        "danmark",
+        "copenhagen",
+        "aarhus",
+        "odense",
+        "aalborg"
+      ],
+      "exclude": []
+    },
+    "DO": {
+      "preset": "dominican republic",
+      "title": "Dominican Republic",
+      "include": [
+        "dominican+republic",
+        "republica+dominicana",
+        "santo+domingo",
+        "la+vega",
+        "macoris"
+      ],
+      "exclude": []
+    },
+    "DZ": {
+      "preset": "algeria",
+      "title": "Algeria",
+      "include": [
+        "algeria",
+        "algiers",
+        "oran",
+        "constantine",
+        "annaba",
+        "blida",
+        "batna",
+        "djelfa",
+        "setif",
+        "sidi+bel+abbes",
+        "biskra",
+        "tiaret",
+        "relizane",
+        "mostaganem",
+        "tlemcen",
+        "chlef",
+        "jijel"
+      ],
+      "exclude": []
+    },
+    "EC": {
+      "preset": "ecuador",
+      "title": "Ecuador",
+      "include": [
+        "ecuador",
+        "Guayaquil",
+        "Quito",
+        "Cuenca",
+        "Machala"
+      ],
+      "exclude": []
+    },
+    "EE": {
+      "preset": "estonia",
+      "title": "Estonia",
+      "include": [
+        "estonia",
+        "eesti",
+        "tallinn",
+        "tartu",
+        "narva",
+        "pärnu",
+        "rakvere",
+        "kohtla-järve",
+        "viljandi",
+        "maardu",
+        "sillamäe"
+      ],
+      "exclude": []
+    },
+    "EG": {
+      "preset": "egypt",
+      "title": "Egypt",
+      "include": [
+        "egypt",
+        "cairo",
+        "alexandria",
+        "giza",
+        "port+said",
+        "suez",
+        "luxor",
+        "el+mahalla",
+        "asyut",
+        "asiut",
+        "al+mansurah",
+        "mansoura",
+        "tanta",
+        "ismailia",
+        "hurghada",
+        "sharm+el-sheikh",
+        "nuweiba",
+        "dahab",
+        "ain+shams",
+        "ain+el+sokhna",
+        "ain+elsokhna",
+        "gouna",
+        "el+gouna",
+        "zagazig",
+        "fayoum",
+        "faiyum",
+        "aswan",
+        "minya",
+        "sohag",
+        "beni+suef",
+        "damietta",
+        "kafr+el-sheikh",
+        "banha",
+        "damanhur",
+        "shibin+el+kom",
+        "qena",
+        "arish",
+        "marsa+matrouh",
+        "kharga",
+        "monufia",
+        "sharkia",
+        "sharqia",
+        "dakahlia",
+        "gharbia",
+        "qalyubia",
+        "beheira",
+        "matrouh",
+        "north+sinai",
+        "south+sinai",
+        "red+sea",
+        "new+valley",
+        "10th+of+ramadan",
+        "6th+of+october",
+        "obour+city",
+        "new+cairo",
+        "sadat+city",
+        "borg+el+arab",
+        "om+el+donia",
+        "masr",
+        "heliopolis",
+        "nasr+city"
+      ],
+      "exclude": [
+        ",+VA",
+        "Virginia",
+        ",+LA",
+        "Louisiana"
+      ]
+    },
+    "ES": {
+      "preset": "spain",
+      "title": "Spain",
+      "include": [
+        "spain",
+        "españa",
+        "madrid",
+        "barcelona",
+        "valencia",
+        "seville",
+        "sevilla",
+        "zaragoza",
+        "malaga",
+        "murcia",
+        "palma",
+        "bilbao",
+        "alicante",
+        "cordoba"
+      ],
+      "exclude": []
+    },
+    "ET": {
+      "preset": "ethiopia",
+      "title": "Ethiopia",
+      "include": [
+        "ethiopia",
+        "addis+ababa",
+        "gondar",
+        "adama",
+        "hawassa",
+        "bahir+dar"
+      ],
+      "exclude": []
+    },
+    "FI": {
+      "preset": "finland",
+      "title": "Finland",
+      "include": [
+        "finland",
+        "suomi",
+        "helsinki",
+        "tampere",
+        "oulu",
+        "espoo",
+        "vantaa",
+        "turku",
+        "rovaniemi",
+        "jyväskylä",
+        "lahti",
+        "kuopio",
+        "pori",
+        "lappeenranta",
+        "vaasa"
+      ],
+      "exclude": []
+    },
+    "FR": {
+      "preset": "france",
+      "title": "France",
+      "include": [
+        "france",
+        "paris",
+        "marseille",
+        "lyon",
+        "toulouse",
+        "nice",
+        "nantes",
+        "strasbourg",
+        "montpellier",
+        "bordeaux",
+        "lille",
+        "rennes",
+        "reims",
+        "rouen",
+        "toulon",
+        "le+havre",
+        "grenoble",
+        "dijon",
+        "le+mans",
+        "brest,france",
+        "tours"
+      ],
+      "exclude": []
+    },
+    "GA": {
+      "preset": "gabon",
+      "title": "Gabon",
+      "include": [
+        "gabon",
+        "Libreville",
+        "Port-gentil",
+        "Franceville",
+        "Oyem",
+        "Moanda"
+      ],
+      "exclude": []
+    },
+    "GB": {
+      "preset": "uk",
+      "title": "United Kingdom",
+      "include": [
+        "uk",
+        "england",
+        "scotland",
+        "wales",
+        "northern+ireland",
+        "london",
+        "birmingham",
+        "leeds",
+        "glasgow",
+        "sheffield",
+        "bradford",
+        "manchester",
+        "edinburgh",
+        "liverpool",
+        "bristol",
+        "cardiff",
+        "belfast",
+        "leicester",
+        "wakefield",
+        "coventry",
+        "nottingham",
+        "newcastle"
+      ],
+      "exclude": []
+    },
+    "GE": {
+      "preset": "georgia",
+      "title": "Georgia",
+      "include": [
+        "Tbilisi",
+        "Batumi",
+        "Kutaisi",
+        "Rustavi",
+        "Zugdidi",
+        "Gori",
+        "Poti",
+        "Telavi",
+        "Akhaltsikhe",
+        "Mtskheta",
+        "Ozurgeti",
+        "Sukhumi",
+        "Samtredia",
+        "Marneuli"
+      ],
+      "exclude": []
+    },
+    "GH": {
+      "preset": "ghana",
+      "title": "Ghana",
+      "include": [
+        "ghana",
+        "accra",
+        "kumasi",
+        "sekondi",
+        "ashaiman",
+        "sunyani",
+        "tamale",
+        "tema"
+      ],
+      "exclude": []
+    },
+    "GN": {
+      "preset": "guinea",
+      "title": "Guinea",
+      "include": [
+        "conakry"
+      ],
+      "exclude": []
+    },
+    "GR": {
+      "preset": "greece",
+      "title": "Greece",
+      "include": [
+        "greece",
+        "Ελλάδα",
+        "athens",
+        "thessaloniki",
+        "patras",
+        "heraklion",
+        "larissa",
+        "volos",
+        "rhodes",
+        "ioannina",
+        "chania",
+        "crete"
+      ],
+      "exclude": [
+        "GA"
+      ]
+    },
+    "GT": {
+      "preset": "guatemala",
+      "title": "Guatemala",
+      "include": [
+        "Guatemala",
+        "mixco",
+        "villa+nueva",
+        "petapa",
+        "Quetzaltenango"
+      ],
+      "exclude": []
+    },
+    "HK": {
+      "preset": "hong kong",
+      "title": "Hong Kong",
+      "include": [
+        "hong+kong",
+        "香港",
+        "kowloon",
+        "九龍"
+      ],
+      "exclude": []
+    },
+    "HN": {
+      "preset": "honduras",
+      "title": "Honduras",
+      "include": [
+        "honduras",
+        "tegucigalpa",
+        "san+pedro+sula",
+        "choloma",
+        "la+ceiba",
+        "el+progreso",
+        "choluteca",
+        "comayagua"
+      ],
+      "exclude": []
+    },
+    "HR": {
+      "preset": "croatia",
+      "title": "Croatia",
+      "include": [
+        "croatia",
+        "hrvatska",
+        "zagreb",
+        "split",
+        "rijeka",
+        "osijek",
+        "zadar",
+        "pula"
+      ],
+      "exclude": []
+    },
+    "HT": {
+      "preset": "haiti",
+      "title": "Haiti",
+      "include": [
+        "haiti",
+        "port-au-prince",
+        "cap-haitien",
+        "carrefour",
+        "delmas",
+        "petion-ville"
+      ],
+      "exclude": []
+    },
+    "HU": {
+      "preset": "hungary",
+      "title": "Hungary",
+      "include": [
+        "hungary",
+        "magyarország",
+        "budapest",
+        "szeged",
+        "miskolc"
+      ],
+      "exclude": []
+    },
+    "ID": {
+      "preset": "indonesia",
+      "title": "Indonesia",
+      "include": [
+        "indonesia",
+        "jakarta",
+        "surabaya",
+        "bandung",
+        "medan",
+        "bekasi",
+        "semarang",
+        "tangerang",
+        "depok",
+        "makassar",
+        "palembang"
+      ],
+      "exclude": []
+    },
+    "IE": {
+      "preset": "ireland",
+      "title": "Ireland",
+      "include": [
+        "ireland",
+        "dublin",
+        "cork",
+        "limerick",
+        "galway",
+        "waterford+ireland",
+        "drogheda",
+        "dundalk"
+      ],
+      "exclude": []
+    },
+    "IL": {
+      "preset": "israel",
+      "title": "Israel",
+      "include": [
+        "israel",
+        "tel+aviv",
+        "jerusalem",
+        "beer+sheva",
+        "beersheva",
+        "netanya",
+        "ramat+gan",
+        "haifa",
+        "herzliya",
+        "rishon"
+      ],
+      "exclude": []
+    },
+    "IN": {
+      "preset": "india",
+      "title": "India",
+      "include": [
+        "india",
+        "mumbai",
+        "delhi",
+        "bangalore",
+        "hyderabad",
+        "ahmedabad",
+        "chennai",
+        "kolkata",
+        "jaipur",
+        "pune",
+        "gurgaon",
+        "noida"
+      ],
+      "exclude": []
+    },
+    "IQ": {
+      "preset": "iraq",
+      "title": "Iraq",
+      "include": [
+        "iraq",
+        "العراق",
+        "baghdad",
+        "Diyala",
+        "Basra",
+        "Al-Anbar",
+        "Wasit",
+        "Kirkuk",
+        "Salah+Al-Din",
+        "Babil",
+        "Mosul",
+        "Karbala",
+        "Najaf",
+        "Nasiriyah",
+        "Maysan",
+        "Samawah",
+        "Al-Diwaniyah"
+      ],
+      "exclude": []
+    },
+    "IR": {
+      "preset": "iran",
+      "title": "Iran",
+      "include": [
+        "iran",
+        "tehran",
+        "mashhad",
+        "isfahan",
+        "esfahan",
+        "karaj",
+        "shiraz",
+        "tabriz",
+        "qom",
+        "ahvaz",
+        "ahwaz",
+        "kermanshah",
+        "urmia",
+        "rasht",
+        "kerman"
+      ],
+      "exclude": []
+    },
+    "IT": {
+      "preset": "italy",
+      "title": "Italy",
+      "include": [
+        "italy",
+        "italia",
+        "rome",
+        "roma",
+        "milan",
+        "naples",
+        "napoli",
+        "turin",
+        "torino",
+        "palermo",
+        "genoa",
+        "genova",
+        "bologna",
+        "florence",
+        "firenze",
+        "bari",
+        "catania",
+        "venice",
+        "verona"
+      ],
+      "exclude": []
+    },
+    "JO": {
+      "preset": "jordan",
+      "title": "Jordan",
+      "include": [
+        "jordan",
+        "amman",
+        "zarqa",
+        "irbid"
+      ],
+      "exclude": []
+    },
+    "JP": {
+      "preset": "japan",
+      "title": "Japan",
+      "include": [
+        "japan",
+        "tokyo",
+        "yokohama",
+        "osaka",
+        "nagoya",
+        "sapporo",
+        "kobe",
+        "kyoto",
+        "fukuoka",
+        "kawasaki",
+        "saitama",
+        "hiroshima",
+        "sendai"
+      ],
+      "exclude": []
+    },
+    "KE": {
+      "preset": "kenya",
+      "title": "Kenya",
+      "include": [
+        "kenya",
+        "nairobi",
+        "mombasa",
+        "kisumu",
+        "nakuru",
+        "eldoret",
+        "kisii",
+        "nyeri",
+        "machakos",
+        "Embu"
+      ],
+      "exclude": []
+    },
+    "KG": {
+      "preset": "kyrgyzstan",
+      "title": "Kyrgyzstan",
+      "include": [
+        "kyrgyzstan",
+        "bishkek",
+        "osh",
+        "jalal-abad",
+        "karakol",
+        "tokmok"
+      ],
+      "exclude": []
+    },
+    "KH": {
+      "preset": "cambodia",
+      "title": "Cambodia",
+      "include": [
+        "cambodia",
+        "phnom",
+        "battambang",
+        "siem+reap",
+        "kampong"
+      ],
+      "exclude": []
+    },
+    "KR": {
+      "preset": "south korea",
+      "title": "Republic of Korea",
+      "include": [
+        "south+korea",
+        "ROK",
+        "korea",
+        "seoul",
+        "busan",
+        "incheon",
+        "daegu",
+        "daejeon",
+        "gwangju",
+        "대한민국",
+        "서울",
+        "서울시"
+      ],
+      "exclude": []
+    },
+    "KZ": {
+      "preset": "kazakhstan",
+      "title": "Kazakhstan",
+      "include": [
+        "kazakhstan",
+        "Almaty",
+        "Shymkent",
+        "Karagandy",
+        "Taraz",
+        "Nur-Sultan",
+        "Pavlodar",
+        "Oskemen",
+        "Semey"
+      ],
+      "exclude": []
+    },
+    "LA": {
+      "preset": "laos",
+      "title": "Laos",
+      "include": [
+        "laos",
+        "vientiane",
+        "pakse"
+      ],
+      "exclude": []
+    },
+    "LB": {
+      "preset": "lebanon",
+      "title": "Lebanon",
+      "include": [
+        "lebanon",
+        "beirut",
+        "sidon",
+        "tyre",
+        "tripoli",
+        "byblos",
+        "bekaa",
+        "jounieh",
+        "zahle",
+        "baalbek",
+        "nabatieh",
+        "jbeil",
+        "batroun",
+        "achrafieh",
+        "hamra"
+      ],
+      "exclude": []
+    },
+    "LK": {
+      "preset": "sri lanka",
+      "title": "Sri Lanka",
+      "include": [
+        "sri+lanka",
+        "balangoda",
+        "ratnapura",
+        "colombo",
+        "moratuwa",
+        "negombo",
+        "galle",
+        "jaffna"
+      ],
+      "exclude": []
+    },
+    "LT": {
+      "preset": "lithuania",
+      "title": "Lithuania",
+      "include": [
+        "lithuania",
+        "vilnius",
+        "kaunas",
+        "klaipeda",
+        "siauliai",
+        "panevezys",
+        "alytus"
+      ],
+      "exclude": []
+    },
+    "LU": {
+      "preset": "luxembourg",
+      "title": "Luxembourg",
+      "include": [
+        "luxembourg",
+        "esch-sur-alzette",
+        "differdange",
+        "dudelange",
+        "ettelbruck",
+        "diekirch",
+        "wiltz",
+        "echternach",
+        "rumelange",
+        "grevenmacher",
+        "bertrange",
+        "mamer",
+        "capellen",
+        "strassen",
+        "diekirch"
+      ],
+      "exclude": []
+    },
+    "LV": {
+      "preset": "latvia",
+      "title": "Latvia",
+      "include": [
+        "latvia",
+        "latvija",
+        "riga",
+        "rīga",
+        "kuldiga",
+        "kuldīga",
+        "ventspils",
+        "liepaja",
+        "liepāja",
+        "daugavpils",
+        "jelgava",
+        "jurmala",
+        "jūrmala"
+      ],
+      "exclude": []
+    },
+    "LY": {
+      "preset": "libya",
+      "title": "Libya",
+      "include": [
+        "libya",
+        "tripoli",
+        "benghazi",
+        "misrata",
+        "zliten",
+        "bayda"
+      ],
+      "exclude": [
+        "lebanon",
+        "greece",
+        "gr"
+      ]
+    },
+    "MA": {
+      "preset": "morocco",
+      "title": "Morocco",
+      "include": [
+        "morocco",
+        "casablanca",
+        "fez",
+        "tangier",
+        "marrakesh",
+        "salé",
+        "meknes",
+        "rabat",
+        "oujda",
+        "kenitra",
+        "agadir",
+        "tetouan",
+        "temara",
+        "safi",
+        "mohammedia",
+        "khouribga",
+        "el+jadida"
+      ],
+      "exclude": []
+    },
+    "MD": {
+      "preset": "moldova",
+      "title": "Moldova",
+      "include": [
+        "moldova",
+        "chisinau",
+        "tiraspol",
+        "balti",
+        "bender",
+        "ribnita",
+        "cahul",
+        "ungheni",
+        "soroca",
+        "orhei",
+        "dubasari"
+      ],
+      "exclude": []
+    },
+    "MG": {
+      "preset": "madagascar",
+      "title": "Madagascar",
+      "include": [
+        "madagascar",
+        "antananarivo",
+        "toamasina",
+        "antsiranana",
+        "mahajanga",
+        "fianarantsoa",
+        "toliara",
+        "antsirabe",
+        "ambositra",
+        "ambatondrazaka",
+        "manakara",
+        "sambava",
+        "morondava",
+        "ambanja",
+        "farafangana",
+        "maintirano",
+        "antsalova",
+        "isoa",
+        "mampikony",
+        "ambatolampy",
+        "ambatofinandrahana",
+        "mandritsara",
+        "marovoay",
+        "moramanga",
+        "vangaindrano",
+        "soaindrana",
+        "ikongo",
+        "tamatave",
+        "diego+suarez",
+        "mananjary",
+        "vohemar",
+        "amparafaravola"
+      ],
+      "exclude": []
+    },
+    "MK": {
+      "preset": "macedonia",
+      "title": "North Macedonia",
+      "include": [
+        "macedonia",
+        "fyrom",
+        "north+macedonia",
+        "mk",
+        "mkd",
+        "ohd",
+        "skp",
+        "skopje",
+        "bitola",
+        "kumanovo",
+        "prilep",
+        "tetovo",
+        "veles",
+        "shtip",
+        "ohrid",
+        "gostivar",
+        "strumica",
+        "kavadarci",
+        "negotino",
+        "berovo",
+        "kratovo",
+        "struga",
+        "valandovo",
+        "demir+kapija",
+        "demir+hisar",
+        "krusheve",
+        "gevgelija"
+      ],
+      "exclude": []
+    },
+    "ML": {
+      "preset": "mali",
+      "title": "Mali",
+      "include": [
+        "mali",
+        "bamako",
+        "sikasso",
+        "kalabancoro",
+        "koutiala",
+        "ségou",
+        "kayes",
+        "kati",
+        "mopti",
+        "niono"
+      ],
+      "exclude": []
+    },
+    "MM": {
+      "preset": "myanmar",
+      "title": "Myanmar",
+      "include": [
+        "myanmar",
+        "burma",
+        "yangon",
+        "rangoon",
+        "mandalay",
+        "nay+pyi+taw",
+        "taunggyi",
+        "bago",
+        "mawlamyine"
+      ],
+      "exclude": []
+    },
+    "MN": {
+      "preset": "mongolia",
+      "title": "Mongolia",
+      "include": [
+        "mongolia",
+        "монгол",
+        "ulaanbaatar",
+        "ulan+bator",
+        "ulanbator",
+        "erdenet",
+        "darkhan",
+        "darhan",
+        "choibalsan",
+        "khovd",
+        "hovd",
+        "nalaikh",
+        "dalanzadgad",
+        "arkhangai",
+        "baganuur",
+        "zuunmod"
+      ],
+      "exclude": [
+        "inner+mongolia",
+        "hohhot",
+        "china"
+      ]
+    },
+    "MO": {
+      "preset": "macau",
+      "title": "Macau",
+      "include": [
+        "macau",
+        "macao"
+      ],
+      "exclude": []
+    },
+    "MR": {
+      "preset": "mauritania",
+      "title": "Mauritania",
+      "include": [
+        "mauritania",
+        "mauritanie",
+        "nouakchott",
+        "nouadhibou"
+      ],
+      "exclude": []
+    },
+    "MT": {
+      "preset": "malta",
+      "title": "Malta",
+      "include": [
+        "malta",
+        "birgu",
+        "bormla",
+        "mdina",
+        "qormi",
+        "senglea",
+        "siġġiewi",
+        "valletta",
+        "zabbar",
+        "zebbuġ",
+        "zejtun"
+      ],
+      "exclude": []
+    },
+    "MU": {
+      "preset": "mauritius",
+      "title": "Mauritius",
+      "include": [
+        "mauritius",
+        "port+louis",
+        "curepipe",
+        "quatre+bornes",
+        "vacoas-phoenix",
+        "vacoas",
+        "beau-bassin-rose-hill",
+        "beau+bassin",
+        "rose+hill",
+        "mahebourg",
+        "goodlands",
+        "triolet",
+        "bel+air",
+        "flacq",
+        "souillac",
+        "pamplemousses",
+        "grand+baie",
+        "ebene"
+      ],
+      "exclude": []
+    },
+    "MW": {
+      "preset": "malawi",
+      "title": "Malawi",
+      "include": [
+        "malawi",
+        "Lilongwe",
+        "Blantyre",
+        "Mzuzu",
+        "Zomba",
+        "Karonga",
+        "Kasungu",
+        "Mangochi",
+        "Salima",
+        "Liwonde",
+        "Balaka"
+      ],
+      "exclude": []
+    },
+    "MX": {
+      "preset": "mexico",
+      "title": "Mexico",
+      "include": [
+        "mexico",
+        "mexico+city",
+        "guadalajara",
+        "puebla",
+        "tijuana",
+        "mexicali",
+        "monterrey",
+        "hermosillo",
+        "zapopan",
+        "ciudad+juarez",
+        "chihuahua",
+        "aguascalientes",
+        "mx"
+      ],
+      "exclude": []
+    },
+    "MY": {
+      "preset": "malaysia",
+      "title": "Malaysia",
+      "include": [
+        "malaysia",
+        "kuala+lumpur",
+        "kajang",
+        "klang",
+        "subang",
+        "penang",
+        "ipoh",
+        "selangor",
+        "melaka",
+        "johor",
+        "sabah",
+        "johor+bahru",
+        "shah+alam",
+        "iskandar+puteri"
+      ],
+      "exclude": []
+    },
+    "MZ": {
+      "preset": "mozambique",
+      "title": "Mozambique",
+      "include": [
+        "mozambique",
+        "maputo",
+        "matola",
+        "nampula",
+        "beira",
+        "sofala",
+        "chimoio",
+        "tete",
+        "quelimane"
+      ],
+      "exclude": []
+    },
+    "NE": {
+      "preset": "niger",
+      "title": "Niger",
+      "include": [
+        "niger",
+        "Niamey",
+        "Maradi",
+        "Zinder",
+        "Tahoua",
+        "Agadez",
+        "Arlit",
+        "Birni-N'Konni",
+        "Dosso",
+        "Gaya",
+        "Tessaoua"
+      ],
+      "exclude": []
+    },
+    "NG": {
+      "preset": "nigeria",
+      "title": "Nigeria",
+      "include": [
+        "nigeria",
+        "lagos",
+        "kano",
+        "ibadan",
+        "benin+city",
+        "port+harcourt",
+        "jos",
+        "ilorin",
+        "kaduna"
+      ],
+      "exclude": []
+    },
+    "NI": {
+      "preset": "nicaragua",
+      "title": "Nicaragua",
+      "include": [
+        "nicaragua",
+        "managua",
+        "matagalpa",
+        "chinandega"
+      ],
+      "exclude": []
+    },
+    "NL": {
+      "preset": "netherlands",
+      "title": "Netherlands",
+      "include": [
+        "netherlands",
+        "nederland",
+        "amsterdam",
+        "rotterdam",
+        "hague",
+        "utrecht",
+        "holland",
+        "delft"
+      ],
+      "exclude": []
+    },
+    "NO": {
+      "preset": "norway",
+      "title": "Norway",
+      "include": [
+        "norway",
+        "norge",
+        "oslo",
+        "bergen",
+        "trondheim",
+        "stavanger",
+        "drammen",
+        "fredrikstad",
+        "kristiansand",
+        "tromsø",
+        "sandnes",
+        "ålesund",
+        "bodø",
+        "skien",
+        "haugesund",
+        "tønsberg",
+        "arendal",
+        "porsgrunn",
+        "hamar",
+        "larvik",
+        "moss",
+        "sandefjord",
+        "halden",
+        "harstad",
+        "lillehammer",
+        "molde",
+        "gjøvik",
+        "mo+i+rana",
+        "steinkjer",
+        "alta",
+        "lommedalen"
+      ],
+      "exclude": []
+    },
+    "NP": {
+      "preset": "nepal",
+      "title": "Nepal",
+      "include": [
+        "nepal",
+        "kathmandu",
+        "pokhara",
+        "lalitpur",
+        "bharatpur",
+        "birgunj",
+        "biratnagar",
+        "janakpur",
+        "ghorahi"
+      ],
+      "exclude": []
+    },
+    "NZ": {
+      "preset": "new zealand",
+      "title": "New Zealand",
+      "include": [
+        "new+zealand",
+        "auckland",
+        "wellington",
+        "christchurch",
+        "hamilton",
+        "tauranga",
+        "napier-hastings",
+        "dunedin",
+        "palmerston+north",
+        "nelson",
+        "rotorua",
+        "whangarei",
+        "new+plymouth",
+        "invercargill",
+        "whanganui",
+        "gisborne"
+      ],
+      "exclude": []
+    },
+    "OM": {
+      "preset": "oman",
+      "title": "Oman",
+      "include": [
+        "oman",
+        "ad+dakhiliyah",
+        "ad+dhahirah",
+        "batinah+north",
+        "batinah+south",
+        "al+buraymi",
+        "al+wusta",
+        "ash+sharqiyah+north",
+        "ash+sharqiyah+south",
+        "dhofar",
+        "muscat",
+        "musandam"
+      ],
+      "exclude": []
+    },
+    "PA": {
+      "preset": "panama",
+      "title": "Panama",
+      "include": [
+        "panama",
+        "panamá",
+        "tocumen"
+      ],
+      "exclude": []
+    },
+    "PE": {
+      "preset": "peru",
+      "title": "Peru",
+      "include": [
+        "peru",
+        "lima",
+        "cusco",
+        "cuzco",
+        "ica",
+        "arequipa",
+        "trujillo",
+        "chiclayo",
+        "huancayo",
+        "piura",
+        "chimbote",
+        "iquitos",
+        "juliaca",
+        "cajamarca"
+      ],
+      "exclude": []
+    },
+    "PG": {
+      "preset": "papua new guinea",
+      "title": "Papua New Guinea",
+      "include": [
+        "papua+new+guinea",
+        "port+moresby",
+        "lae"
+      ],
+      "exclude": []
+    },
+    "PH": {
+      "preset": "philippines",
+      "title": "Philippines",
+      "include": [
+        "philippines",
+        "pilipinas",
+        "quezon",
+        "manila",
+        "davao",
+        "caloocan",
+        "cebu",
+        "zamboanga",
+        "bohol",
+        "pasig",
+        "bacolod",
+        "makati",
+        "baguio",
+        "cavite"
+      ],
+      "exclude": []
+    },
+    "PK": {
+      "preset": "pakistan",
+      "title": "Pakistan",
+      "include": [
+        "pakistan",
+        "karachi",
+        "lahore",
+        "faisalabad",
+        "rawalpindi",
+        "peshawar",
+        "islamabad"
+      ],
+      "exclude": []
+    },
+    "PL": {
+      "preset": "poland",
+      "title": "Poland",
+      "include": [
+        "poland",
+        "polska",
+        "warsaw",
+        "krakow",
+        "lodz",
+        "wroclaw",
+        "poznan",
+        "gdansk",
+        "szczecin",
+        "bydgoszcz",
+        "lublin",
+        "katowice",
+        "bialystok"
+      ],
+      "exclude": []
+    },
+    "PS": {
+      "preset": "palestine",
+      "title": "Palestine",
+      "include": [
+        "palestine",
+        "jerusalem",
+        "gaza",
+        "hebron",
+        "jenin",
+        "nablus",
+        "ramallah",
+        "rafah"
+      ],
+      "exclude": []
+    },
+    "PT": {
+      "preset": "portugal",
+      "title": "Portugal",
+      "include": [
+        "portugal",
+        "lisbon",
+        "lisboa",
+        "braga",
+        "porto",
+        "aveiro",
+        "coimbra",
+        "funchal",
+        "madeira"
+      ],
+      "exclude": []
+    },
+    "PY": {
+      "preset": "paraguay",
+      "title": "Paraguay",
+      "include": [
+        "paraguay",
+        "asunción",
+        "asuncion",
+        "ciudad+del+este",
+        "san+lorenzo",
+        "luque",
+        "capiata"
+      ],
+      "exclude": []
+    },
+    "QA": {
+      "preset": "qatar",
+      "title": "Qatar",
+      "include": [
+        "Qatar",
+        "Doha"
+      ],
+      "exclude": []
+    },
+    "RO": {
+      "preset": "romania",
+      "title": "Romania",
+      "include": [
+        "romania",
+        "bucharest",
+        "cluj",
+        "iasi",
+        "timisoara",
+        "craiova",
+        "brasov",
+        "sibiu",
+        "constanta",
+        "oradea",
+        "galati",
+        "ploesti",
+        "pitesti",
+        "arad",
+        "bacau"
+      ],
+      "exclude": []
+    },
+    "RS": {
+      "preset": "serbia",
+      "title": "Serbia",
+      "include": [
+        "serbia",
+        "belgrade",
+        "novi+sad",
+        "nis",
+        "kragujevac",
+        "subotica",
+        "zrenjanin",
+        "pancevo",
+        "cacak",
+        "novi+pazar",
+        "kraljevo",
+        "smederevo"
+      ],
+      "exclude": []
+    },
+    "RU": {
+      "preset": "russia",
+      "title": "Russia",
+      "include": [
+        "russia",
+        "moscow",
+        "saint+petersburg",
+        "novosibirsk",
+        "yekaterinburg",
+        "nizhny+novgorod",
+        "samara",
+        "omsk",
+        "kazan",
+        "chelyabinsk",
+        "rostov-on-don",
+        "ufa",
+        "volgograd"
+      ],
+      "exclude": []
+    },
+    "RW": {
+      "preset": "rwanda",
+      "title": "Rwanda",
+      "include": [
+        "rwanda",
+        "kigali",
+        "butare",
+        "muhanga",
+        "ruhengeri",
+        "gisenyi",
+        "nyarugenge",
+        "huye",
+        "musanze",
+        "rubavu",
+        "rwamagana",
+        "kirehe",
+        "kibungo",
+        "ngoma",
+        "nyagatare",
+        "gicumbi",
+        "nyabihu",
+        "kibuye",
+        "karongi",
+        "rusizi",
+        "nyamasheke",
+        "ruhango",
+        "nyanza",
+        "kamonyi",
+        "kicukiro",
+        "gasabo"
+      ],
+      "exclude": []
+    },
+    "SA": {
+      "preset": "saudi arabia",
+      "title": "Saudi Arabia",
+      "include": [
+        "Saudi",
+        "KSA",
+        "Riyadh",
+        "Mecca",
+        "Jeddah",
+        "Dammam"
+      ],
+      "exclude": []
+    },
+    "SD": {
+      "preset": "sudan",
+      "title": "Sudan",
+      "include": [
+        "sudan",
+        "khartoum",
+        "omdurman"
+      ],
+      "exclude": []
+    },
+    "SE": {
+      "preset": "sweden",
+      "title": "Sweden",
+      "include": [
+        "sweden",
+        "sverige",
+        "stockholm",
+        "malmö",
+        "uppsala",
+        "göteborg",
+        "gothenburg"
+      ],
+      "exclude": []
+    },
+    "SG": {
+      "preset": "singapore",
+      "title": "Singapore",
+      "include": [
+        "singapore"
+      ],
+      "exclude": []
+    },
+    "SI": {
+      "preset": "slovenia",
+      "title": "Slovenia",
+      "include": [
+        "slovenia",
+        "slovenija",
+        "ljubljana",
+        "maribor",
+        "celje",
+        "kranj",
+        "koper",
+        "velenje",
+        "novo+mesto",
+        "nova+gorica",
+        "krsko",
+        "krško",
+        "murska+sobota",
+        "postojna",
+        "slovenj+gradec"
+      ],
+      "exclude": []
+    },
+    "SK": {
+      "preset": "slovakia",
+      "title": "Slovakia",
+      "include": [
+        "slovakia",
+        "bratislava",
+        "kosice",
+        "presov",
+        "zilina"
+      ],
+      "exclude": []
+    },
+    "SL": {
+      "preset": "sierra leone",
+      "title": "Sierra Leone",
+      "include": [
+        "sierra+leone",
+        "freetown",
+        "makeni",
+        "koidu"
+      ],
+      "exclude": []
+    },
+    "SN": {
+      "preset": "senegal",
+      "title": "Senegal",
+      "include": [
+        "senegal",
+        "dakar",
+        "touba",
+        "thies",
+        "rufisque",
+        "kaolack",
+        "ziguinchor",
+        "tambacounda",
+        "kaffrine",
+        "diourbel"
+      ],
+      "exclude": []
+    },
+    "SO": {
+      "preset": "somalia",
+      "title": "Somalia",
+      "include": [
+        "somalia",
+        "mogadishu",
+        "hargeisa",
+        "bosaso",
+        "borama",
+        "garowe",
+        "kismayo"
+      ],
+      "exclude": []
+    },
+    "SR": {
+      "preset": "suriname",
+      "title": "Suriname",
+      "include": [
+        "suriname",
+        "paramaribo"
+      ],
+      "exclude": []
+    },
+    "SS": {
+      "preset": "south sudan",
+      "title": "South Sudan",
+      "include": [
+        "south+sudan",
+        "juba",
+        "yei",
+        "wau",
+        "aweil",
+        "jonglei",
+        "maridi"
+      ],
+      "exclude": []
+    },
+    "SV": {
+      "preset": "el salvador",
+      "title": "El Salvador",
+      "include": [
+        "el+salvador"
+      ],
+      "exclude": []
+    },
+    "SY": {
+      "preset": "syria",
+      "title": "Syria",
+      "include": [
+        "syria",
+        "سوريا",
+        "damascus",
+        "hama",
+        "aleppo",
+        "homs",
+        "rif+dimashq",
+        "tartus",
+        "latakia",
+        "idlib",
+        "raqqa",
+        "daraa",
+        "alhasakah",
+        "dierezzor",
+        "quneitra",
+        "alsuwayda"
+      ],
+      "exclude": []
+    },
+    "TD": {
+      "preset": "chad",
+      "title": "Chad",
+      "include": [
+        "chad",
+        "tchad",
+        "n'djamena",
+        "moundou"
+      ],
+      "exclude": []
+    },
+    "TG": {
+      "preset": "togo",
+      "title": "Togo",
+      "include": [
+        "togo",
+        "lome"
+      ],
+      "exclude": []
+    },
+    "TH": {
+      "preset": "thailand",
+      "title": "Thailand",
+      "include": [
+        "thailand",
+        "bangkok",
+        "nonthaburi",
+        "nakhon",
+        "phuket",
+        "pattaya",
+        "chiang+mai"
+      ],
+      "exclude": []
+    },
+    "TJ": {
+      "preset": "tajikistan",
+      "title": "Tajikistan",
+      "include": [
+        "tajikistan",
+        "dushanbe",
+        "khujand",
+        "kulob",
+        "bokhtar",
+        "khorugh",
+        "panjakent",
+        "isfara",
+        "hisor",
+        "ghissar",
+        "rasht"
+      ],
+      "exclude": []
+    },
+    "TM": {
+      "preset": "turkmenistan",
+      "title": "Turkmenistan",
+      "include": [
+        "turkmenistan",
+        "turkmenabat"
+      ],
+      "exclude": []
+    },
+    "TN": {
+      "preset": "tunisia",
+      "title": "Tunisia",
+      "include": [
+        "tunisia",
+        "tunis",
+        "sfax",
+        "sousse",
+        "kairouan",
+        "ariana",
+        "gabes",
+        "bizerte"
+      ],
+      "exclude": []
+    },
+    "TR": {
+      "preset": "turkey",
+      "title": "Turkey",
+      "include": [
+        "turkey",
+        "turkiye",
+        "istanbul",
+        "ankara",
+        "izmir",
+        "bursa",
+        "adana",
+        "gaziantep",
+        "konya",
+        "antalya",
+        "kayseri",
+        "mersin",
+        "eskisehir",
+        "samsun",
+        "denizli",
+        "malatya"
+      ],
+      "exclude": []
+    },
+    "TW": {
+      "preset": "taiwan",
+      "title": "Taiwan",
+      "include": [
+        "taiwan",
+        "Taichung",
+        "Kaohsiung",
+        "Taipei",
+        "Taoyuan",
+        "Tainan",
+        "Hsinchu",
+        "Keelung",
+        "Chiayi",
+        "Changhua"
+      ],
+      "exclude": []
+    },
+    "TZ": {
+      "preset": "tanzania",
+      "title": "Tanzania",
+      "include": [
+        "tanzania",
+        "dar+es+salaam",
+        "mwanza",
+        "arusha",
+        "dodoma",
+        "mbeya",
+        "morogoro",
+        "tanga",
+        "kilimanjaro"
+      ],
+      "exclude": []
+    },
+    "UA": {
+      "preset": "ukraine",
+      "title": "Ukraine",
+      "include": [
+        "ukraine",
+        "kiev",
+        "kyiv",
+        "kharkiv",
+        "dnipro",
+        "odesa",
+        "donetsk",
+        "zaporizhia"
+      ],
+      "exclude": []
+    },
+    "UG": {
+      "preset": "uganda",
+      "title": "Uganda",
+      "include": [
+        "uganda",
+        "kampala",
+        "mbarara",
+        "mukono",
+        "jinja",
+        "arua",
+        "gulu",
+        "masaka"
+      ],
+      "exclude": []
+    },
+    "US": {
+      "preset": "united states",
+      "title": "United States",
+      "include": [
+        ",+US",
+        "USA",
+        "United+States",
+        "Alabama",
+        ",+AL",
+        "Alaska",
+        ",+AK",
+        "Arizona",
+        ",+AZ",
+        "Arkansas",
+        ",+AR",
+        "California",
+        ",+CA",
+        "Colorado",
+        ",+CO",
+        "Connecticut",
+        ",+CT",
+        "Delaware",
+        ",+DE",
+        "Florida",
+        ",+FL",
+        "Georgia",
+        ",+GA",
+        "Hawaii",
+        ",+HI",
+        "Idaho",
+        ",+ID",
+        "Illinois",
+        ",+IL",
+        "Indiana",
+        ",+IN",
+        "Iowa",
+        ",+IA",
+        "Kansas",
+        ",+KS",
+        "Kentucky",
+        ",+KY",
+        "Louisiana",
+        ",+LA",
+        "Maine",
+        ",+ME",
+        "Maryland",
+        ",+MD",
+        "Massachusetts",
+        ",+MA",
+        "Michigan",
+        ",+MI",
+        "Minnesota",
+        ",+MN",
+        "Mississippi",
+        ",+MS",
+        "Missouri",
+        ",+MO",
+        "Montana",
+        ",+MT",
+        "Nebraska",
+        ",+NE",
+        "Nevada",
+        ",+NV",
+        "New+Hampshire",
+        ",+NH",
+        "New+Jersey",
+        ",+NJ",
+        "New+Mexico",
+        ",+NM",
+        "New+York",
+        ",+NY",
+        "North+Carolina",
+        ",+NC",
+        "North+Dakota",
+        ",+ND",
+        "Ohio",
+        ",+OH",
+        "Oklahoma",
+        ",+OK",
+        "Oregon",
+        ",+OR",
+        "Pennsylvania",
+        ",+PA",
+        "Rhode+Island",
+        ",+RI",
+        "South+Carolina",
+        ",+SC",
+        "South+Dakota",
+        ",+SD",
+        "Tennessee",
+        ",+TN",
+        "Texas",
+        ",+TX",
+        "Utah",
+        ",+UT",
+        "Vermont",
+        ",+VT",
+        "Virginia",
+        ",+VA",
+        "Washington",
+        ",+WA",
+        "West+Virginia",
+        ",+WV",
+        "Wisconsin",
+        ",+WI",
+        "Wyoming",
+        ",+WY",
+        "Los+Angeles",
+        "Chicago",
+        "Houston",
+        "Phoenix",
+        "Philadelphia",
+        "San+Antonio",
+        "San+Diego",
+        "Dallas",
+        "San+Jose",
+        "Austin",
+        "Jacksonville",
+        "Fort+Worth",
+        "Columbus",
+        "Charlotte",
+        "San+Francisco",
+        "Indianapolis",
+        "Seattle",
+        "Denver",
+        "Boston",
+        "El+Paso",
+        "Nashville",
+        "Detroit",
+        "Portland",
+        "Las+Vegas",
+        "Memphis",
+        "Louisville",
+        "Baltimore"
+      ],
+      "exclude": []
+    },
+    "UY": {
+      "preset": "uruguay",
+      "title": "Uruguay",
+      "include": [
+        "uruguay",
+        "montevideo"
+      ],
+      "exclude": []
+    },
+    "UZ": {
+      "preset": "uzbekistan",
+      "title": "Uzbekistan",
+      "include": [
+        "uzbekistan",
+        "tashkent",
+        "namangan",
+        "samarkand",
+        "andijan",
+        "nukus",
+        "bukhara",
+        "qarshi",
+        "fergana"
+      ],
+      "exclude": []
+    },
+    "VE": {
+      "preset": "venezuela",
+      "title": "Venezuela",
+      "include": [
+        "venezuela",
+        "caracas",
+        "maracaibo",
+        "barquisimeto",
+        "guayana",
+        "maturín",
+        "zulia",
+        "bolivar"
+      ],
+      "exclude": []
+    },
+    "VN": {
+      "preset": "vietnam",
+      "title": "Vietnam",
+      "include": [
+        "vietnam",
+        "viet+nam",
+        "ho+chi+minh",
+        "hanoi",
+        "ha+noi",
+        "hai+phong",
+        "da+nang",
+        "can+tho",
+        "bien+hoa",
+        "nha+trang",
+        "vinh"
+      ],
+      "exclude": []
+    },
+    "XK": {
+      "preset": "kosovo",
+      "title": "Kosovo",
+      "include": [
+        "kosovo",
+        "kosove",
+        "prishtine",
+        "prizren",
+        "peja",
+        "gjakova",
+        "ferizaj",
+        "gjilan",
+        "mitrovica",
+        "podujev",
+        "vushtrri",
+        "suhareke",
+        "rahovec",
+        "lipjan",
+        "skenderaj",
+        "kamenice",
+        "malisheve",
+        "decan",
+        "istog",
+        "kline",
+        "fushe+kosove"
+      ],
+      "exclude": []
+    },
+    "YE": {
+      "preset": "yemen",
+      "title": "Yemen",
+      "include": [
+        "yemen",
+        "sana'a",
+        "taiz",
+        "aden",
+        "mukalla",
+        "ibb"
+      ],
+      "exclude": []
+    },
+    "ZA": {
+      "preset": "south africa",
+      "title": "South Africa",
+      "include": [
+        "south+africa",
+        "south+africa",
+        "johannesburg",
+        "cape+town",
+        "rsa",
+        "durban",
+        "port+elizabeth",
+        "pretoria",
+        "nelspruit",
+        "knysna"
+      ],
+      "exclude": []
+    },
+    "ZM": {
+      "preset": "zambia",
+      "title": "Zambia",
+      "include": [
+        "zambia",
+        "lusaka",
+        "kitwe",
+        "ndola"
+      ],
+      "exclude": []
+    },
+    "ZW": {
+      "preset": "zimbabwe",
+      "title": "Zimbabwe",
+      "include": [
+        "zimbabwe",
+        "harare",
+        "bulawayo",
+        "mutare",
+        "gweru",
+        "kwekwe"
+      ],
+      "exclude": []
+    }
+  },
+  "cross_border_regions": {
+    "kurdistan": {
+      "preset": "kurdistan",
+      "title": "Kurdistan",
+      "include": [
+        "kurdistan",
+        "erbil",
+        "hawler",
+        "sulaymaniyah",
+        "slemani",
+        "duhok",
+        "halabja",
+        "kirkuk"
+      ],
+      "exclude": []
+    },
+    "basque country": {
+      "preset": "basque country",
+      "title": "Basque Country",
+      "include": [
+        "basque+country",
+        "euskal+herria",
+        "país+vasco",
+        "pais+vasco",
+        "pays+basque",
+        "euskadi",
+        "bizkaia",
+        "vizcaya",
+        "bilbo",
+        "bilbao",
+        "gipuzkoa",
+        "guipuzcoa",
+        "donosti",
+        "donostia",
+        "san+sebastián",
+        "san+sebastian",
+        "álava",
+        "alava",
+        "vitoria-gasteiz",
+        "gasteiz",
+        "nafarroa",
+        "navarra",
+        "iruñea",
+        "iruña",
+        "pamplona",
+        "lapurdi",
+        "labourd",
+        "bayonne",
+        "baxenabarre",
+        "nafarroa+beherea",
+        "basse-navarre",
+        "baja+navarra",
+        "donibane+garazi",
+        "saint-jean-pied-de-port",
+        "zuberoa",
+        "soule",
+        "maule-lextarre",
+        "mauléon-licharre",
+        "mauleon-licharre"
+      ],
+      "exclude": [
+        "new+jersey",
+        "nj",
+        "colombia",
+        "norte+de+santander",
+        "de+los+reyes",
+        "philippines",
+        "nueva+vizcaya"
+      ]
+    }
+  }
+}

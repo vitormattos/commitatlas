@@ -17,7 +17,7 @@ final class CycleBudget
         if($graphqlRetry>$now+300)$profileSeconds=0;
         return ['total_seconds'=>2700,'profile_seconds'=>$profileSeconds,'profile_limit'=>$profileLimit,
             'annual_limit'=>$annualLimit,'rest_seconds'=>$restSeconds,'rest_pages'=>500,
-            'rest_max_seconds'=>600,'geo_seconds'=>300,'geo_requests'=>48];
+            'rest_max_seconds'=>600,'geo_seconds'=>600,'geo_requests'=>240];
     }
 
     public static function archive(array $last,?array $pending=null,int $workers=3):array

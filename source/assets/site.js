@@ -426,6 +426,10 @@ function renderSummary(code){
         coverage+=' UTC window: '+manifest.window_start+' through '+manifest.window_end+' (exclusive).';
         if(summary.world)coverage+=' '+number(manifest.current_day_hours||0)+' current-day archive hours staged for the next UTC day.';
     }
+    const estimate=manifest.geo_estimates?.[code];
+    if(!summary.world&&Number.isSafeInteger(estimate?.candidates)){
+        coverage+=' GitHub location search: '+number(estimate.candidates)+' candidate accounts (not a verified country total; '+number(estimate.terms)+' terms; checked '+estimate.checked_at+').';
+    }
     const freshness=manifest.regions[code]?.freshness;
     if(freshness?.known){
         coverage+=' '+number(freshness.within_7_days)+' of '+number(freshness.known)+' official samples end within the last 7 days; '+number(freshness.due)+' due for refresh under the activity-based policy.';

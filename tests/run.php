@@ -322,18 +322,69 @@ try {
     $balanced=CycleBudget::archive(['workers'=>3,'sources'=>['gharchive'=>['hours'=>184,'seconds'=>1478],'opendigger'=>['hours'=>46,'seconds'=>1816]]],['gharchive'=>1192,'opendigger'=>1128],3);
     check($balanced['seconds']===2100 && $balanced['mirror']>96 && $balanced['historical']>0,'Allocate by pending source work and measured cost');
     check($balanced['predicted_worker_seconds']<=$balanced['seconds']*3,'Estimated work fits three workers');
-    $range=GeoDiscovery::initial($at);
-    $split=GeoDiscovery::advance($range,5000,100,$at);
-    check($split['hi']===$range['hi'] && $split['lo']>$range['lo'] && $split['page']===1,'Overfull geographic interval split without skipping earlier dates');
-    $page=GeoDiscovery::advance($split,250,100,$at);
-    check($page['page']===2 && $page['lo']===$split['lo'],'Resume a bounded geographic page');
-    $page['page']=3;
-    $next=GeoDiscovery::advance($page,250,50,$at);
-    check($next['hi']===$split['lo']-1,'Next interval begins at exact prior second');
-    check(str_contains(urldecode(GeoDiscovery::requestPath('Brasil',$split)),'location:"Brasil" created:'),'Geography query uses location and creation time');
-    check(!str_contains(GeoDiscovery::requestPath('Brasil',$split),'followers'),'No follower exclusion');
     check(Country::resolve('Belo Horizonte')==='BR' && Country::resolve('Bengaluru')==='IN','Curated city aliases');
     check(Country::resolve('Belo Horizonte, Germany')==='ZZ','Conflicting inferred country remains unknown');
+    $upstream=Country::upstream();
+    check(count($upstream['countries'])===150 && count($upstream['cross_border_regions'])===2,'Complete pinned upstream geographic preset import');
+    $sourceTerms=0;$groups=Country::discoveryTerms();
+    foreach($upstream['countries'] as $code=>$preset){
+        $sourceTerms+=count($preset['include']);
+        $terms=array_map(static fn($t)=>mb_strtolower($t,'UTF-8'),$groups[$code]);
+        foreach($preset['include'] as $term)check(in_array(mb_strtolower(trim(str_replace('+',' ',$term)),'UTF-8'),$terms,true),'All imported country terms remain discoverable: '.$code.' '.$term);
+    }
+    foreach($upstream['cross_border_regions'] as $key=>$preset){
+        $sourceTerms+=count($preset['include']);
+        foreach($preset['include'] as $term)check(in_array(trim(str_replace('+',' ',$term)),$groups['region:'.$key],true),'All cross-border search terms remain discoverable');
+    }
+    check($sourceTerms===1720 && count($groups)===252,'No upstream term or region was silently omitted');
+    foreach($groups as $terms)check(strlen(GeoDiscovery::query($terms))>10,'Every group has a valid GraphQL search');
+    foreach(['Bahia','Fortaleza','Parana','Goiânia','Campinas, SP','Natal, RN','Vitória, ES','Vila Velha, ES','Brasil, BR','São Luís','Manaus','Niterói'] as $loc)
+        check(Country::resolve($loc)==='BR','Expanded BR location resolution: '.$loc);
+    check(Country::resolve('Kurdistan')==='ZZ' && Country::resolve('Basque Country')==='ZZ','Cross-border regions are not assigned to a single country');
+    check(Country::resolve('Paris')==='ZZ' && Country::resolve('Paris, France')==='FR','Homonymous city requires an independent country hint');
+    check(Country::resolve('Athens, GA')==='ZZ','Upstream exclusion avoids a false country assignment');
+    check(Country::resolve('中国')==='CN' && Country::resolve('東京')==='JP','Short native-script place names retained');
+    check(Country::resolve('Amazonas')==='ZZ','Transnational subdivision alone remains ambiguous');
+    $smallGroup=GeoDiscovery::groupRange($at,900);
+    check($smallGroup['lo']===1167609600 && $smallGroup['hi']===$at-1,'Small candidate populations use one historical interval');
+    check(GeoDiscovery::nextGroup($smallGroup,900,$at)['done_until']===$at,'Finished small-population sweep records completion');
+    $group=GeoDiscovery::groupRange($at,582000);
+    $query=GeoDiscovery::query($groups['BR'],$group);
+    check(str_contains($query,'location:"Bahia"')||str_contains($query,'location:"bahia"'),'Grouped query includes upstream state names');
+    check(str_contains($query,'created:')&&!str_contains($query,'followers:'),'Grouped date partitions never filter by followers');
+    $splitGroup=GeoDiscovery::splitGroup($group,4000);
+    check($splitGroup['hi']===$group['hi'] && $splitGroup['lo']>$group['lo'] && $splitGroup['seen']===0,'Oversized search split preserves inclusive upper endpoint');
+    $nextGroup=GeoDiscovery::nextGroup($splitGroup,600,$at);
+    check($nextGroup['hi']===$splitGroup['lo']-1 && $nextGroup['cursor']===null,'Completed grouped interval advances to the previous exact second');
+    $testRange=GeoDiscovery::groupRange($at,582000);
+    $nodes=[];
+    for($i=1;$i<=100;$i++)$nodes[]=['__typename'=>'User','databaseId'=>$i,'id'=>'geo-node-'.$i,'login'=>'geo-user-'.$i,'location'=>'Bahia','createdAt'=>gmdate('Y-m-d\\TH:i:s\\Z',$testRange['lo'])];
+    $data=['userCount'=>150,'nodes'=>$nodes,'pageInfo'=>['hasNextPage'=>true,'endCursor'=>'opaque-next']];
+    $page=GeoDiscovery::validatePage($data,$testRange);
+    check(count($page['verified'])===100 && $page['seen']===100 && $page['next'] && $page['cursor']==='opaque-next','Direct GraphQL search verifies full first page');
+    $testRange['cursor']=$page['cursor'];$testRange['expected']=150;$testRange['seen']=100;$testRange['ids']=array_keys($page['verified']);
+    $nodes2=[];
+    for($i=101;$i<=150;$i++)$nodes2[]=['__typename'=>'User','databaseId'=>$i,'id'=>'geo-node-'.$i,'login'=>'geo-user-'.$i,'location'=>'Brasil','createdAt'=>gmdate('Y-m-d\\TH:i:s\\Z',$testRange['hi'])];
+    $end=['userCount'=>150,'nodes'=>$nodes2,'pageInfo'=>['hasNextPage'=>false,'endCursor'=>'end']];
+    $page2=GeoDiscovery::validatePage($end,$testRange);
+    check($page2['seen']===150 && !$page2['next'],'Last cursor page completes exact interval');
+    foreach(['repeat','count-change','wrong-date','truncated'] as $kind){
+        $bad=$end;
+        if($kind==='repeat')$bad['nodes'][0]['databaseId']=1;
+        if($kind==='count-change')$bad['userCount']=151;
+        if($kind==='wrong-date')$bad['nodes'][0]['createdAt']=gmdate('Y-m-d\\TH:i:s\\Z',$testRange['hi']+1);
+        if($kind==='truncated')array_pop($bad['nodes']);
+        $rejected=false;
+        try{GeoDiscovery::validatePage($bad,$testRange);}catch(RuntimeException){$rejected=true;}
+        check($rejected,'Incomplete or drifting geographic page must not advance cursor: '.$kind);
+    }
+    $cursor=0;$schedulerGroups=['BR'=>['Brazil'],'US'=>['USA'],'PT'=>['Portugal'],'IS'=>['Iceland']];
+    $schedulerRanges=['BR'=>['cursor'=>'active','seen'=>400,'retry'=>0]];
+    $estimates=['BR'=>['candidates'=>582000],'US'=>['candidates'=>1980000]];
+    check(GeoDiscovery::selectGroup($schedulerGroups,$schedulerRanges,$estimates,$cursor,1,$at)==='BR','Finish a started page interval before switching populations');
+    $fair=[];
+    foreach([4,8,12,16] as $turn)$fair[]=GeoDiscovery::selectGroup($schedulerGroups,$schedulerRanges,$estimates,$cursor,$turn,$at);
+    check($fair===array_keys($schedulerGroups),'Round-robin reserve services every country even during large-population backfill');
     $ranks=[];
     for($i=0;$i<1000;$i++)$ranks[]=['user-'.$i,'ZZ',1,false,null,'pending',10000+$i];
     $ref=RankCodec::encode($ranks,2048);
@@ -693,6 +744,7 @@ try {
     $q->execute([42,'geo-42','FR','2026-12-05T00:00:00Z','node42']);
     $q->execute([44,'geo-44','PT','2026-12-05T00:00:00Z','node44']);
     $geoWork->setMeta('geo_state','{"cursor":17,"ranges":{}}');
+    $geoWork->setMeta('geo_estimates','{"BR":{"candidates":645565,"checked_at":1796679222,"terms":129,"query":"fixture"}}');
     MetricsDelta::seal($geoWork,$dir.'/geo-delta.sqlite');
     $geoBase->suppress([44]);
     MetricsDelta::merge($geoBase,$dir.'/geo-delta.sqlite');
@@ -701,6 +753,7 @@ try {
     check($geoBase->pdo->query('SELECT country FROM actors WHERE id=42')->fetchColumn()==='FR','New verified geo account inserted');
     check((int)$geoBase->pdo->query('SELECT count(*) FROM actors WHERE id IN (43,44)')->fetchColumn()===0,'Geo discoveries respect suppression at planning and merge');
     check($geoBase->meta('geo_state')==='{"cursor":17,"ranges":{}}','Geographic cursor persists across API checkpoints');
+    check(json_decode($geoBase->meta('geo_estimates'),true)['BR']['candidates']===645565,'Search candidate estimates survive API delta merge');
     // A full parent plus sealed logical mutations must reconstruct every
     // table, not just the published counters, with the recorded UTC clock.
     $jBasePath=$dir.'/journal-parent.sqlite';

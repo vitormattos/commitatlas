@@ -15,6 +15,7 @@ final class Publication
             hash_update($hash,json_encode($row,JSON_THROW_ON_ERROR|JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES)."\n");
         };
         $floor=$db->meta('rolling_start').'T00:00:00Z';
+        $add(json_decode($db->meta('geo_estimates','{}'),true)?:[]);
         $add(['publication-v1',$revision,gmdate('Y-m-d',$now),$floor,$db->meta('users_since','0')]);
         // Include sampled and unknown counts, status, location, login and
         // complete rolling metrics in stable immutable-ID order.
