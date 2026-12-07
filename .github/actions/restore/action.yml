@@ -20,6 +20,7 @@ runs:
         mkdir -p state
         if [ -n "$BASE_RUN" ]; then
           gh run download "$BASE_RUN" -n atlas-state -D state --repo "$GITHUB_REPOSITORY"
+          if [ -f state/checkpoint-journal.json ]; then python3 bin/restore-checkpoint.py "$GITHUB_REPOSITORY" state; fi
           test -s state/atlas.sqlite
           php -r '$db=new PDO("sqlite:state/atlas.sqlite"); if($db->query("PRAGMA quick_check")->fetchColumn()!=="ok") exit(1);'
         else

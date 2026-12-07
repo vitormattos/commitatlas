@@ -4,6 +4,8 @@ import json
 import os
 import re
 import subprocess
+import tempfile
+from pathlib import Path
 
 repo = os.environ["GITHUB_REPOSITORY"]
 run = int(os.environ["GITHUB_RUN_ID"])
@@ -23,6 +25,22 @@ if not any(a["name"] == "atlas-plan" and a["workflow_run"]["id"] == run for a in
 if not any(a["name"] == "atlas-api-plan" and a["workflow_run"]["id"] == run for a in artifacts):
     raise SystemExit("Current API plan not found; refusing cleanup")
 keep = {a["workflow_run"]["id"] for a in states[:2]}
+# One-level logical journals depend on the exact full parent. Retain it for
+# either of the two newest checkpoints; never delete based on a size guess.
+by_id = {a["id"]: a for a in states}
+anchors = {a["workflow_run"]["id"] for a in artifacts if a["name"] == "atlas-journal-anchor"}
+for state in states[:2]:
+    source = state["workflow_run"]["id"]
+    if source not in anchors:
+        continue
+    with tempfile.TemporaryDirectory(prefix="atlas-anchor-") as tmp:
+        subprocess.run(["gh","run","download",str(source),"-R",repo,"-n","atlas-journal-anchor","-D",tmp],check=True,timeout=60)
+        marker = json.loads((Path(tmp)/"checkpoint-journal.json").read_text())
+    parent = by_id.get(marker.get("parent_artifact"))
+    if not parent or parent["workflow_run"]["id"] != marker.get("parent_run") or parent["workflow_run"]["id"] in anchors:
+        raise SystemExit("Missing full journal parent; refusing cleanup")
+    keep.add(parent["workflow_run"]["id"])
+
 merged = {a["workflow_run"]["id"] for a in states}
 temporary = {"atlas-metrics", "atlas-delta", "atlas-repair", "atlas-data", "atlas-review-repair", "atlas-api-delta"}
 for a in artifacts:
@@ -44,7 +62,7 @@ for a in artifacts:
     remove = (
         old_pages
         or
-        (name in {"atlas-state", "atlas-plan", "atlas-api-plan"} and source in merged and source not in keep)
+        (name in {"atlas-state", "atlas-plan", "atlas-api-plan", "atlas-journal-anchor"} and source in merged and source not in keep)
         or ((name in temporary or recoverable) and source in merged)
     )
     if remove:

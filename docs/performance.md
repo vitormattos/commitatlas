@@ -637,3 +637,42 @@ with a 59.7 MB compressed full target. Physical page deltas are therefore
 not enabled: they save little and restoring requires the old checkpoint
 plus the delta. Prefer bounded logical replay of the sealed archive/API
 mutations, with a verified full checkpoint fallback.
+
+
+### Verified logical checkpoint journal (shadow mode)
+
+A candidate journal contains the two sealed logical deltas and their
+SHA-256/length metadata, exact parent artifact/run and generation, next
+generation, and fixed UTC compaction clock. The producer reconstructs a
+disposable full parent and compares a deterministic SHA-256 over every
+logical table row (including actor queues, packed history, samples and
+metadata). SQLite integrity checks, generation and delta recovery seals
+must pass. A mismatch or insufficient reduction falls back to the full
+checkpoint. Only a single journal over a full parent is supported;
+repair cycles, new cold packing, insufficient disk, and large deltas
+force consolidation. The parent of either retained journal is protected
+from pruning. Older complete artifacts remain readable.
+
+Local real 832,547-account base with a synthetic 1,000-event archive
+delta and a bounded API delta: parent SQLite 230,912,000 bytes; journal
+258,724 bytes, exact all-table replay in 16.69 s (28.76 s end-to-end
+fixture benchmark). This is a small-change recovery benchmark, not a
+production saving estimate. The hosted workflow tests candidates only
+after the cold migration catches up and only at limited shadow
+opportunities. It still uploads full checkpoints unless the repository
+variable ATLAS_LOGICAL_JOURNAL is explicitly true. Before activation,
+verify full-scale timing, retention, replay across UTC midnight and
+compatibility across code/schema revisions. Local backup hosts also
+need the PHP runtime to replay a journal. No journal candidate is
+retained permanently in shadow mode.
+
+### Annual-window equivalence experiment
+
+Live GraphQL comparison on eight moderate-contribution public profiles:
+365-day query 5.553 s; 358-day query 5.641 s; seven-day query 1.922 s.
+All eight commit totals were additive in this sample, but restricted
+counts and calendar totals matched the two subwindows in only seven of
+eight profiles. Different request-time snapshots or boundary/provider
+semantics can invalidate a rolling sum. Do not publish incremental
+estimates as authoritative annual GitHub metrics. Retain full dated
+measurements and existing exact incremental observed-event counters.

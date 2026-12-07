@@ -95,11 +95,19 @@ CREATE TABLE IF NOT EXISTS suppressed (id INTEGER PRIMARY KEY);
 SQL);
     }
 
+    public static function clock():int
+    {
+        $value=getenv('ATLAS_REPLAY_NOW');
+        if($value===false||$value==='')return time();
+        if(!ctype_digit($value)||(int)$value<1167609600||(int)$value>time()+300)throw new RuntimeException('Invalid replay clock');
+        return (int)$value;
+    }
+
     public function syncRolling(?string $start=null,?string $end=null): void
     {
         // API workers carry only a bounded score snapshot, not daily history.
         if($this->meta('api_base_generation')!=='')return;
-        $end??=gmdate('Y-m-d');
+        $end??=gmdate('Y-m-d',self::clock());
         $start??=(new \DateTimeImmutable($end.'T00:00:00Z'))->modify('-365 days')->format('Y-m-d');
         $end=max($start,$end);
         $previous=$this->meta('rolling_start','');
@@ -192,7 +200,7 @@ SQL);
             $stmt=$pdo->prepare('DELETE FROM hours WHERE hour<?');$stmt->execute([$floor]);$hours=$stmt->rowCount();
             $stmt=$pdo->prepare('DELETE FROM archive_failures WHERE hour<?');$stmt->execute([$floor]);
             $stmt=$pdo->prepare('DELETE FROM metric_parts WHERE window_end<?');
-            $stmt->execute([gmdate('Y-m-d\\TH:i:s\\Z',time()-7*86400)]);
+            $stmt->execute([gmdate('Y-m-d\\TH:i:s\\Z',self::clock()-7*86400)]);
             $pdo->exec('DROP TABLE IF EXISTS snapshots');
             $pdo->exec('DROP INDEX IF EXISTS actors_queue');
             $pdo->exec('DROP INDEX IF EXISTS actors_unmeasured_seen');

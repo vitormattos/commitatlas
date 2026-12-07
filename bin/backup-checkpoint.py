@@ -29,6 +29,10 @@ with (root/"lock").open("w") as lock:
         raise SystemExit("Insufficient disk space for verified backup; preserving previous copies")
     with tempfile.TemporaryDirectory(dir=root,prefix="incoming-") as temp:
         subprocess.run(["gh","run","download",str(latest["workflow_run"]["id"]),"-R",repo,"-n","atlas-state","-D",temp],check=True,timeout=600)
+        if (Path(temp)/"checkpoint-journal.json").exists():
+            # The helper verifies exact parent provenance and replay. If PHP
+            # is unavailable on a backup host, fail without rotating backups.
+            subprocess.run(["python3",str(Path(__file__).resolve().parent/"restore-checkpoint.py"),repo,temp],check=True,timeout=1800)
         source = Path(temp)/"atlas.sqlite"
         with sqlite3.connect(f"file:{source}?mode=ro",uri=True) as db:
             if db.execute("PRAGMA quick_check").fetchone()[0] != "ok":

@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
 require dirname(__DIR__).'/vendor/autoload.php';
-use CommitAtlas\{Archive,ArchiveQuality,ArchiveRunner,AssetVersions,BulkImport,Country,CycleBudget,DailyCodec,DailyPack,Database,Delta,Exporter,GeoDiscovery,GitHub,GitHubApi,Http,MetricsDelta,Publication,RankCodec,Reconcile,Recovery,ReviewRepair};
+use CommitAtlas\{Archive,ArchiveQuality,ArchiveRunner,AssetVersions,BulkImport,CheckpointJournal,Country,CycleBudget,DailyCodec,DailyPack,Database,Delta,Exporter,GeoDiscovery,GitHub,GitHubApi,Http,MetricsDelta,Publication,RankCodec,Reconcile,Recovery,ReviewRepair};
 function check(bool $value,string $message):void { if(!$value)throw new RuntimeException($message); }
 $db=new Database(':memory:');
 $archive=new Archive($db,new Http());
@@ -682,6 +682,49 @@ try {
     check($geoBase->pdo->query('SELECT country FROM actors WHERE id=42')->fetchColumn()==='FR','New verified geo account inserted');
     check((int)$geoBase->pdo->query('SELECT count(*) FROM actors WHERE id IN (43,44)')->fetchColumn()===0,'Geo discoveries respect suppression at planning and merge');
     check($geoBase->meta('geo_state')==='{"cursor":17,"ranges":{}}','Geographic cursor persists across API checkpoints');
+    // A full parent plus sealed logical mutations must reconstruct every
+    // table, not just the published counters, with the recorded UTC clock.
+    $jBasePath=$dir.'/journal-parent.sqlite';
+    $jBase=new Database($jBasePath);
+    $jGen=str_repeat('a',32);$jNext=str_repeat('b',32);
+    $jBase->setMeta('checkpoint_generation',$jGen);
+    $jBase->actorStatement()->execute(['id'=>1,'login'=>'zero-followers','bot'=>0,'seen'=>$date,'source'=>'fixture']);
+    $jBase->syncRolling();
+    $jArcPath=$dir.'/journal-archive.sqlite';
+    $jArc=Delta::create($jBase,$jArcPath,[$hour]);
+    (new Archive($jArc,new Http()))->ingest($hour,'fixture',$file);
+    $jArc->setMeta('last_collect','{"hours":1}');
+    unset($jArc);
+    Recovery::stamp($jArcPath,'archive','12345');
+    MetricsDelta::plan($jBase,$dir.'/journal-plan.sqlite',1,1);
+    $jWork=new Database($dir.'/journal-plan.sqlite');
+    $jWork->pdo->exec("UPDATE actors SET country='BR',profile_at='2026-12-05T00:00:00Z' WHERE id=1");
+    MetricsDelta::seal($jWork,$dir.'/journal-api.sqlite');
+    unset($jWork,$jBase);
+    Recovery::stamp($dir.'/journal-api.sqlite','api','12345');
+    $target=$dir.'/journal-target.sqlite';$copy=$dir.'/journal-copy.sqlite';
+    copy($jBasePath,$target);copy($jBasePath,$copy);
+    $clock=time();putenv('ATLAS_REPLAY_NOW='.$clock);putenv('ATLAS_DEFER_VACUUM=1');
+    $jTarget=new Database($target);
+    MetricsDelta::merge($jTarget,$dir.'/journal-api.sqlite');
+    Delta::merge($jTarget,$jArcPath);
+    $jTarget->compact();$jTarget->setMeta('checkpoint_generation',$jNext);
+    $sig=CheckpointJournal::signature($jTarget);
+    unset($jTarget);putenv('ATLAS_REPLAY_NOW');putenv('ATLAS_DEFER_VACUUM');
+    $built=CheckpointJournal::build($copy,$target,$jArcPath,$dir.'/journal-api.sqlite',$dir.'/journal-upload',456,12345,100000000,$clock,str_repeat('c',40));
+    check($built['verified']===true,'Journal producer verifies exact replay');
+    $manifest=json_decode(file_get_contents($dir.'/journal-upload/checkpoint-journal.json'),true,512,JSON_THROW_ON_ERROR);
+    check($manifest['signature']===$sig,'Journal contains complete logical signature');
+    $restore=$dir.'/journal-restored.sqlite';copy($jBasePath,$restore);
+    CheckpointJournal::replay($restore,$dir.'/journal-upload',$manifest);
+    $jRestored=new Database($restore);
+    check(CheckpointJournal::signature($jRestored)===$sig && $jRestored->meta('checkpoint_generation')===$jNext,'Verified journal restores actors, daily, archive and API state exactly');
+    unset($jRestored);
+    $rejected=false;try{CheckpointJournal::replay($restore,$dir.'/journal-upload',$manifest);}catch(RuntimeException){$rejected=true;}
+    check($rejected,'Cannot replay journal against wrong generation');
+    $broken=$manifest;$broken['files']['archive']['sha256']=str_repeat('0',64);
+    $rejected=false;try{CheckpointJournal::replay($restore,$dir.'/journal-upload',$broken);}catch(RuntimeException){$rejected=true;}
+    check($rejected,'Corrupted journal component rejected');
     $mergeBase=new Database(':memory:');
     $mergeBase->actorStatement()->execute(['id'=>1,'login'=>'old','bot'=>0,'seen'=>'1970-01-01T00:00:00Z','source'=>'fixture']);
     $mergeBase->pdo->exec("UPDATE actors SET commits=123,metrics_at='2026-01-01' WHERE id=1");
