@@ -390,7 +390,7 @@ SQL);
         return [$recent,$active,$stale,$old,$retryRows,$normalLimit,$retryLimit];
     }
 
-    public function refresh(int $limit, int $seconds = 240): array
+    public function refresh(int $limit, int $seconds = 240, ?array $plannedQueues = null): array
     {
         $deadline = time() + $seconds;
         // Reserve capacity both for new/active accounts and for the oldest outstanding work.
@@ -407,7 +407,7 @@ SQL);
         $pdo = $this->db->pdo;
         $cutoff = gmdate('Y-m-d\TH:i:s\Z', time()-7*86400);
         $pdo->prepare('DELETE FROM metric_parts WHERE window_end<?')->execute([$cutoff]);
-        [$recent,$active,$stale,$old,$retryRows,$normalLimit,$retryLimit]=$this->annualCandidates($limit,time());
+        [$recent,$active,$stale,$old,$retryRows,$normalLimit,$retryLimit]=$plannedQueues??$this->annualCandidates($limit,time());
         // Round-robin, not concatenation: even a short cycle services every nonempty tier.
         $rows=[];
         $queues=[$recent,$active,$stale,$old];

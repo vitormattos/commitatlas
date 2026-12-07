@@ -29,6 +29,7 @@ jobs:
       - run: composer validate --strict
       - run: composer lint
       - run: composer test
+      - run: php tests/archive-json.php
       - run: composer build
       - run: node --check source/assets/site.js
       - run: node tests/browser.mjs
@@ -107,6 +108,15 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/runtime
+        with:
+          archive-json: 'true'
+      - name: Verify optional archive decoder
+        shell: bash
+        run: |
+          if ! php tests/archive-json.php; then
+            echo "::warning::Optional decoder parity failed; using native JSON."
+            echo "ATLAS_NATIVE_JSON=1" >> "$GITHUB_ENV"
+          fi
       - name: Restore compact archive plan
         if: needs.prepare.outputs.plan_ready == 'true'
         env:

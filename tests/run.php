@@ -310,6 +310,11 @@ try {
     check($slow['profile_seconds']===90 && $slow['profile_limit']===4000,'Slow profile lane yields time to annual sampling');
     $blocked=CycleBudget::api([],[],$at+4000,$at+4000,$at,true);
     check($blocked['profile_seconds']===0 && $blocked['rest_seconds']===0,'Respect persisted API cooldowns');
+    // Replay rounded-up elapsed lane times from a full production cycle:
+    // 181s profiles, 120s geo, 86s discovery. Reclaim actual remaining time.
+    check(CycleBudget::annualRemaining($at+2700,$at+181+120+86,true)===2313,'Unused discovery reservations are returned to annual collection');
+    check(CycleBudget::annualRemaining($at+245,$at+20,false)===180,'Smoke annual work remains bounded');
+    check(CycleBudget::annualRemaining($at+2700,$at+2701,true)===0,'No API work after the deadline');
     $large=CycleBudget::archive(['historical_budget'=>144,'mirror_budget'=>24,'hours'=>168,'elapsed_seconds'=>240]);
     check($large['historical']>144 && $large['mirror']>24 && $large['seconds']===1500,'Fast archive grows without more concurrency');
     $small=CycleBudget::archive(['historical_budget'=>144,'mirror_budget'=>24,'hours'=>50,'elapsed_seconds'=>200,'stop_reasons'=>['disk_reserve']]);
@@ -410,6 +415,15 @@ try {
     $freshMock->ids=[];
     (new GitHub($freshDb,$freshMock))->refresh(10,20);
     check($freshMock->ids===[],'Immediate repeated cycle performs no GraphQL calls for completed cached samples');
+    $frozen=new Database(':memory:');
+    $frozen->actorStatement()->execute(['id'=>301,'login'=>'age-301','bot'=>0,'seen'=>$date,'source'=>'fixture']);
+    $githubFrozen=new GitHub($frozen,$freshMock);
+    $queues=$githubFrozen->annualCandidates(10,time());
+    $frozen->actorStatement()->execute(['id'=>302,'login'=>'age-302','bot'=>0,'seen'=>$date,'source'=>'github-users']);
+    $githubFrozen->refresh(10,20,$queues);
+    check($freshMock->ids===[301],'Work-conserving lane never measures newly enumerated unplanned accounts');
+    check($frozen->pdo->query('SELECT metrics_at FROM actors WHERE id=302')->fetchColumn()===null,'New discovery remains pending until next authoritative plan');
+
     $graphDb=new Database(':memory:');
     $graphActors=$graphDb->actorStatement();
     foreach([1=>'valid',2=>'expensive',3=>'old-login',4=>'unavailable'] as $id=>$login){

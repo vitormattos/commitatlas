@@ -1,12 +1,17 @@
 name: PHP runtime
 description: Install the locked PHP toolchain
+inputs:
+  archive-json:
+    description: Enable the benchmarked optional SIMD JSON extension
+    required: false
+    default: 'false'
 runs:
   using: composite
   steps:
     - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962
       with:
         php-version: '8.4'
-        extensions: curl, mbstring, pdo_sqlite, zlib
+        extensions: ${{ inputs.archive-json == 'true' && 'curl, mbstring, pdo_sqlite, zlib, simdjson-4.0.0' || 'curl, mbstring, pdo_sqlite, zlib' }}
         coverage: none
         tools: composer
       env:

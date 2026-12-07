@@ -70,6 +70,11 @@ final class CycleBudget
             'mirror'=>max(12,min(96,(int)ceil($mirror*$mirrorFactor))),'seconds'=>1500];
     }
 
+    public static function annualRemaining(int $deadline,int $now,bool $full):int
+    {
+        return max(0,min($full?2550:180,$deadline-$now));
+    }
+
     public static function runApi(Database $db,string $token,bool $full):array
     {
         $now=time();
@@ -92,20 +97,34 @@ final class CycleBudget
         if($plan['profile_seconds']>0&&(int)$db->meta('graphql_retry_at','0')<=time()){
             $run('profiles',fn()=>(new GitHub($db,new Http($token)))->profiles($plan['profile_limit'],$plan['profile_seconds']));
         }
-        // The annual lane can use time not spent on profile discovery. REST
-        // enumeration is always last so unplanned samples cannot be created.
-        $geoSeconds=$full&&(int)$db->meta('search_retry_at','0')<=time()&&(int)$db->meta('graphql_retry_at','0')<=time()?$plan['geo_seconds']:0;
-        $annualSeconds=max(0,min($full?2550:180,$deadline-time()-$plan['rest_seconds']-$geoSeconds));
-        if($annualSeconds>0&&(int)$db->meta('graphql_retry_at','0')<=time()){
-            $run('annual',fn()=>(new GitHub($db,new Http($token)))->refresh($plan['annual_limit'],$annualSeconds));
+        // Freeze candidates before discovery adds accounts outside the
+        // authoritative bounded plan. Run the cheap, capped lanes first and
+        // give the expensive annual lane their actual unused time, rather
+        // than permanently subtracting pessimistic reservations.
+        $queues=null;
+        if((int)$db->meta('graphql_retry_at','0')<=time()){
+            $run('annual_plan',function()use($db,$token,$plan,&$queues):void{
+                $queues=(new GitHub($db,new Http($token)))->annualCandidates($plan['annual_limit'],time());
+            });
         }
-        if($geoSeconds>0&&(int)$db->meta('graphql_retry_at','0')<=time()){
+        $geoSeconds=$full&&(int)$db->meta('search_retry_at','0')<=time()&&(int)$db->meta('graphql_retry_at','0')<=time()?$plan['geo_seconds']:0;
+        if($geoSeconds>0){
             $geoSeconds=max(0,min($geoSeconds,$deadline-time()-$plan['rest_seconds']));
             if($geoSeconds>5)$run('geo',fn()=>(new GeoDiscovery($db,new Http($token)))->run($geoSeconds,$plan['geo_requests']));
         }
-        $restSeconds=max(0,min($plan['rest_max_seconds'],$deadline-time()));
-        if($restSeconds>0&&(int)$db->meta('rest_retry_at','0')<=time()){
+        $restBefore=(int)$db->meta('rest_retry_at','0');
+        $restSeconds=max(0,min($plan['rest_seconds'],$plan['rest_max_seconds'],$deadline-time()));
+        if($restSeconds>0&&$restBefore<=time()){
             $run('discovery',fn()=>(new GitHub($db,new Http($token)))->discover($plan['rest_pages'],$restSeconds));
+        }
+        $restAfter=(int)$db->meta('rest_retry_at','0');
+        $annualSeconds=self::annualRemaining($deadline,time(),$full);
+        // A newly imposed REST cooldown may be a shared secondary limit.
+        // Be conservative rather than starting another lane on that token.
+        if($queues!==null&&$annualSeconds>0&&(int)$db->meta('graphql_retry_at','0')<=time()&&
+           !($restAfter>$restBefore&&$restAfter>time())){
+            $result['annual_budget_seconds']=$annualSeconds;
+            $run('annual',fn()=>(new GitHub($db,new Http($token)))->refresh($plan['annual_limit'],$annualSeconds,$queues));
         }
         $result['elapsed_seconds']=time()-$now;
         $db->setMeta('last_api_cycle',json_encode($result,JSON_THROW_ON_ERROR));

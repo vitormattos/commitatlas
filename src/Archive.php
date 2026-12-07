@@ -135,6 +135,23 @@ final class Archive
             && is_string($manifest['sha256']??null) && preg_match('/^[a-f0-9]{64}$/D',$manifest['sha256'])===1;
     }
 
+    public static function fastJsonEnabled():bool
+    {
+        return getenv('ATLAS_NATIVE_JSON')!=='1' && function_exists('simdjson_decode') && phpversion('simdjson')==='4.0.0';
+    }
+
+    public static function decodeEvent(string $line,bool $fast):mixed
+    {
+        if($fast){
+            try{return simdjson_decode($line,true,512);}
+            catch(\Throwable $e){
+                // The native decoder is authoritative for unsupported inputs,
+                // and still rejects malformed JSON with its usual exception.
+            }
+        }
+        return json_decode($line,true,512,JSON_THROW_ON_ERROR);
+    }
+
     public function ingest(string $hour,string $source,string $file,?array $manifest=null,bool $legacy=false): int
     {
         if ($this->hasHour($hour)) {
@@ -167,12 +184,12 @@ final class Archive
             push INTEGER NOT NULL, pr INTEGER NOT NULL, issue INTEGER NOT NULL, review INTEGER NOT NULL
         ) WITHOUT ROWID');
         $insert=$pdo->prepare('INSERT OR IGNORE INTO stage VALUES (?,?,?,?,?,?,?,?,?,?)');
-        $total=0;$lines=0;$invalid=0;
+        $total=0;$lines=0;$invalid=0;$fastJson=self::fastJsonEnabled();
         $pdo->beginTransaction();
         try{
             while(($line=gzgets($stream))!==false){
                 ++$lines;
-                $event=json_decode($line,true,512,JSON_THROW_ON_ERROR);
+                $event=self::decodeEvent($line,$fastJson);
                 $id=(int)($event['actor']['id']??0);
                 $login=$event['actor']['login']??'';
                 $type=$event['type']??'';

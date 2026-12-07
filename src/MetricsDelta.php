@@ -150,7 +150,7 @@ final class MetricsDelta
             if($missing)throw new RuntimeException('Incomplete planned API delta');
             $invalid=(int)$pdo->query('SELECT COUNT(*) FROM incoming.api_planned p LEFT JOIN main.actors a ON a.id=p.id LEFT JOIN main.suppressed s ON s.id=p.id WHERE a.id IS NULL AND s.id IS NULL')->fetchColumn();
             if($invalid)throw new RuntimeException('API plan does not match the authoritative checkpoint');
-            // Discovery runs LAST. Newly enumerated accounts have no samples;
+            // Annual candidates are frozen BEFORE discovery. Newly enumerated accounts have no samples;
             // they may already exist outside the bounded plan in the base.
             // Do not overwrite their cached profile or contributions.
             $invalid=(int)$pdo->query("SELECT COUNT(*) FROM incoming.actors a WHERE NOT EXISTS (SELECT 1 FROM incoming.api_planned p WHERE p.id=a.id) AND (a.profile_at IS NOT NULL OR a.metrics_at IS NOT NULL OR a.commits IS NOT NULL OR a.contributions IS NOT NULL OR a.all_contributions IS NOT NULL OR a.failures<>0 OR a.next_attempt<>0 OR a.country<>'ZZ' OR a.status<>'pending' OR a.window_start IS NOT NULL OR a.window_end IS NOT NULL)")->fetchColumn();

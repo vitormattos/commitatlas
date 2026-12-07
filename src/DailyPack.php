@@ -37,19 +37,24 @@ final class DailyPack
         $dayQuery=$pdo->prepare('SELECT day FROM daily WHERE day<? ORDER BY day LIMIT 1');
         $read=$pdo->prepare('SELECT actor_id,events,pushes,prs,issues,reviews FROM daily WHERE day=? ORDER BY actor_id LIMIT '.DailyCodec::BLOCK_ROWS);
         $delete=$pdo->prepare('DELETE FROM daily WHERE day=? AND actor_id BETWEEN ? AND ?');
-        while($packed<$maxRows&&microtime(true)-$start<$seconds){
+        $done=false;
+        while(!$done&&$packed<$maxRows&&microtime(true)-$start<$seconds){
             $pdo->beginTransaction();
             try{
-                $dayQuery->execute([$before]);$day=$dayQuery->fetchColumn();$dayQuery->closeCursor();
-                if($day===false){$pdo->commit();break;}
-                $read->execute([$day]);$rows=$read->fetchAll(PDO::FETCH_NUM);$read->closeCursor();
-                $rows=array_map(static fn($r)=>array_map('intval',$r),$rows);
-                if(!$rows)throw new RuntimeException('Selected day is empty');
-                $size=self::insert($pdo,$day,$rows);
-                $delete->execute([$day,$rows[0][0],$rows[count($rows)-1][0]]);
-                if($delete->rowCount()!==count($rows))throw new RuntimeException('Counter block row count mismatch');
+                // Up to sixteen blocks per transaction. A failed transaction
+                // leaves its original SQL rows intact; earlier groups stay committed.
+                for($i=0;$i<16&&$packed<$maxRows&&microtime(true)-$start<$seconds;$i++){
+                    $dayQuery->execute([$before]);$day=$dayQuery->fetchColumn();$dayQuery->closeCursor();
+                    if($day===false){$done=true;break;}
+                    $read->execute([$day]);$rows=$read->fetchAll(PDO::FETCH_NUM);$read->closeCursor();
+                    $rows=array_map(static fn($r)=>array_map('intval',$r),$rows);
+                    if(!$rows)throw new RuntimeException('Selected day is empty');
+                    $size=self::insert($pdo,$day,$rows);
+                    $delete->execute([$day,$rows[0][0],$rows[count($rows)-1][0]]);
+                    if($delete->rowCount()!==count($rows))throw new RuntimeException('Counter block row count mismatch');
+                    $packed+=count($rows);++$blocks;$bytes+=$size;
+                }
                 $pdo->commit();
-                $packed+=count($rows);++$blocks;$bytes+=$size;
             }catch(\Throwable $e){if($pdo->inTransaction())$pdo->rollBack();throw $e;}
         }
         return ['packed_rows'=>$packed,'blocks'=>$blocks,'payload_bytes'=>$bytes,'elapsed_seconds'=>round(microtime(true)-$start,2)];

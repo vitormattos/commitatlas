@@ -710,3 +710,65 @@ index, external API calls or tracking of visitor activity are required.
 If a login corresponds to multiple immutable IDs, do not assign a single
 position. Unknown official counts remain pending. No 3D/game infrastructure,
 lifetime rankings or follower cutoffs were introduced.
+
+## Measured throughput improvements (2026-12-07 UTC)
+
+Real production baseline: run 47729235126 processed 239 archive hours
+(121 original, 118 mirror) in 2,245.94 s; 3,706 official samples in
+2,039.31 s. Profile, annual, geography and REST lanes took about
+181, 2,039, 120 and 86 seconds respectively. The 2,700-second API
+budget finished after 2,425 s, leaving 275 s unused. Freeze annual
+candidates before REST/location discovery adds unplanned identities,
+run the capped discovery lanes first and give annual sampling the actual
+remaining deadline. A new REST cooldown may be secondary, so stop
+instead of proceeding with GraphQL. No extra request concurrency or
+longer overall budget. Replay of those rounded-up timings gives 2,313
+seconds available for annual sampling rather than 2,039, an extra
+274 seconds (13.4%); actual sample throughput will be measured on the
+runner. Candidate-freeze regression tests verify newly enumerated
+unplanned accounts cannot acquire samples until the next plan.
+
+Cold aggregation benchmark on 989,837 real daily rows / 777 blocks:
+one block per transaction 26.78 and 29.26 s; up to sixteen blocks per
+transaction 12.80 and 13.06 s. Median 28.02 -> 12.93 s (53.9% lower).
+Exact SHA-256 of all serialized packed rows, 3,026,148 payload bytes,
+row counts and quick_check match. Secure deletion, per-block row-count
+validation, deadlines and atomic rollback are retained. Memory remains
+bounded to one block at a time.
+
+Optional simdjson 4.0.0 (Apache-2.0), installed only for archive workers:
+real GH Archive 2026-02-01 06:00 UTC, 147,487 events, native 6.498/5.245 s
+versus SIMD 4.830/4.275 s, median 5.871 -> 4.553 s (22.5% lower).
+OpenDigger 2026-10-01 08:00 UTC, 603,120 events, native 25.549/30.591 s
+versus SIMD 21.771/24.760 s, median 28.070 -> 23.265 s (17.1% lower).
+Alternating execution order; identical full-table signatures including
+identities, daily, rolling, hours, duplicate counts, audit fingerprints
+and review markers for each source. These times exclude downloading
+the already-cached benchmark files. Runtime version and parity checks
+guard the optional path; native json_decode remains the fallback,
+including malformed or unsupported input handling. CI installation
+overhead and hosted end-to-end gain still need measurement.
+
+Rejected experiments:
+- Annual hasAnyContributions/hasAnyRestrictedContributions probe:
+  84 paired accounts (24 prior zero, 24 ordinary, 24 pending with no
+  observed rolling row, 12 active), all 84 comparable; 28 zero
+  confirmations, no false zeros in this sample. Full queries 39.10 s,
+  probes 34.13 s plus required full queries for 56 nonzero accounts.
+  On the all-zero cohort, probe 4.70 s vs full 4.62 s. Not an
+  economical shortcut and no claim that sample proves universal parity.
+- Opaque nodes vs login aliases on 36 paired accounts: 11.949 vs
+  11.987 s, all 36 totals equal. Keep stable node identity.
+- 80-row stage inserts: original median 5.824 vs 5.796 s; mirror
+  32.672 vs 30.674 s, small sample and insufficient consistent gain.
+- Intermediate hourly aggregate table: original median 6.018 vs
+  6.569 s, slower. Keep the original SQL.
+- gzip levels 6/9 on 832,547 accounts: ~15.33/15.29 MB, median
+  21.07/23.20 s, individual measurements vary; level 3 increased
+  size to 16.14 MB. No compression policy change.
+
+All benchmark source files and working databases are temporary. We
+retain no raw archive copies or additional historical metrics beyond
+the production checkpoint. Exact global annual GraphQL coverage in
+24 hours remains unproven: the 30.7M-account snapshot would require
+roughly 355 verified samples/s even without further discovery.

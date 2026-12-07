@@ -41,7 +41,7 @@ final class ArchiveRunner
                 fwrite(STDERR,"$hour: ".$e->getMessage()."\n");
             }
         }
-        $result=['hours'=>$done,'failed'=>$failed,'skipped'=>$skipped,'elapsed_seconds'=>round(microtime(true)-$started,2),'stop_reason'=>$stopReason,'sources'=>$sources];
+        $result=['hours'=>$done,'failed'=>$failed,'skipped'=>$skipped,'elapsed_seconds'=>round(microtime(true)-$started,2),'stop_reason'=>$stopReason,'sources'=>$sources,'json_decoder'=>Archive::fastJsonEnabled()?'simdjson-4.0.0':'native'];
         $db->setMeta('last_collect',json_encode($result,JSON_THROW_ON_ERROR));
         return $result;
     }
@@ -119,7 +119,7 @@ final class ArchiveRunner
                 }
             }
             unset($job);
-            $summary=['hours'=>$done,'failed'=>$failed,'worker_errors'=>$workerErrors,'workers'=>count($jobs),'stop_reasons'=>$stopReasons,'sources'=>$sources,'elapsed_seconds'=>round(microtime(true)-$started,2)];
+            $summary=['hours'=>$done,'failed'=>$failed,'worker_errors'=>$workerErrors,'workers'=>count($jobs),'stop_reasons'=>$stopReasons,'sources'=>$sources,'json_decoder'=>Archive::fastJsonEnabled()?'simdjson-4.0.0':'native','elapsed_seconds'=>round(microtime(true)-$started,2)];
             $result->setMeta('last_collect',json_encode($summary,JSON_THROW_ON_ERROR));
             return $summary;
         }finally{
