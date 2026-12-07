@@ -95,7 +95,7 @@ jobs:
   archive:
     needs: prepare
     runs-on: ubuntu-latest
-    timeout-minutes: 50
+    timeout-minutes: 58
     outputs:
       repair_ready: ${{ steps.repair.outputs.ready == 'true' && steps.repair_upload.outcome == 'success' }}
       review_ready: ${{ steps.review.outputs.ready == 'true' && steps.review_upload.outcome == 'success' }}

@@ -467,13 +467,40 @@ SQL);
             // Existing failures are eligible independently and receive a bounded share.
             $retryDeadline=min($deadline,time()+$retryBudget);
             $retryCount=$rows ? $retryLimit : $limit;
-            foreach(array_slice($retryRows,0,min($retryCount,max(0,$limit-$stats['attempted']))) as $row){
+            $retryRows=array_slice($retryRows,0,min($retryCount,max(0,$limit-$stats['attempted'])));
+            $retryGroups=[];$singles=[];
+            $sample=$pdo->prepare('SELECT window_start,window_end FROM metric_parts WHERE actor_id=? AND window_end>=? AND window_end<=?');
+            foreach($retryRows as $row){
+                $sample->execute([$row['id'],$cutoff,$end]);
+                $window=$sample->fetch()?:['window_start'=>$start,'window_end'=>$end];
+                $node=$this->nodeInfo((int)$row['id']);
+                $parts=$this->parts((int)$row['id'],$window['window_start'],$window['window_end']);
+                $item=['row'=>$row,'start'=>$window['window_start'],'end'=>$window['window_end']];
+                if($node['node_id']!==null&&!$node['resolve_required']&&$parts&&(int)$row['failures']<=3){
+                    $key=$item['start'].'|'.$item['end'].'|'.implode(',',$this->missingFields($parts));
+                    $retryGroups[$key][]=$item;
+                }else $singles[]=$item;
+            }
+            $queue=[];
+            foreach($retryGroups as $group){
+                foreach(array_chunk($group,max(2,min(6,$heavyBatch+1))) as $batch)$queue[]=$batch;
+            }
+            // Alternate grouped retries with identity recovery; no cohort
+            // can consume all retry time in a short cycle.
+            $work=[];
+            for($i=0;$i<max(count($queue),count($singles));$i++){
+                if(isset($queue[$i]))$work[]=$queue[$i];
+                if(isset($singles[$i]))$work[]=[$singles[$i]];
+            }
+            $stats['retry_grouped_accounts']=0;
+            foreach($work as $group){
                 if(time()>=$retryDeadline)break;
                 $attempted=$stats['attempted'];$updated=$stats['updated'];
-                $sample=$pdo->prepare('SELECT window_start,window_end FROM metric_parts WHERE actor_id=? AND window_end>=? AND window_end<=?');
-                $sample->execute([$row['id'],$cutoff,$end]);
-                $window=$sample->fetch();
-                $this->batch([$row],$window['window_start']??$start,$window['window_end']??$end,$stats,$retryDeadline,true);
+                $batch=array_column($group,'row');
+                if(count($batch)>1)$stats['retry_grouped_accounts']+=count($batch);
+                // Grouped failure is deferred, without immediate per-user
+                // fan-out. Singletons retain rename/NOT_FOUND recovery.
+                $this->batch($batch,$group[0]['start'],$group[0]['end'],$stats,$retryDeadline,count($batch)===1);
                 $stats['retry_attempted']+=$stats['attempted']-$attempted;
                 $stats['retry_updated']+=$stats['updated']-$updated;
             }

@@ -66,12 +66,13 @@ final class Exporter
         $pdo->exec('DROP TABLE IF EXISTS temp.ranking');
         $pdo->exec('CREATE TEMP TABLE ranking AS SELECT a.id,a.login,a.country,a.bot,a.metrics_at,a.window_start,a.window_end,a.status,a.commits,a.contributions,a.all_contributions,
             COALESCE(d.events,0) AS events,COALESCE(d.pushes,0) AS pushes,COALESCE(d.prs,0) AS prs,COALESCE(d.issues,0) AS issues,COALESCE(d.reviews,0) AS reviews
-            FROM actors a LEFT JOIN rolling d ON d.actor_id=a.id');
+            FROM actors a LEFT JOIN rolling d ON d.actor_id=a.id ORDER BY a.login COLLATE NOCASE,a.id');
         $accounts=(int)$pdo->query('SELECT COUNT(*) FROM ranking')->fetchColumn();
         $floor=$pdo->quote($start.'T00:00:00Z');
         $ceiling=$pdo->quote($this->db->meta('rolling_end').'T00:00:00Z');
+        $audit=ArchiveQuality::audit($this->db,$start.'T00:00:00Z',$this->db->meta('rolling_end').'T00:00:00Z');
         $manifest=[
-            'schema'=>7,'profile_encoding'=>'ordered-columns-v1','profile_chunk_size'=>self::PROFILE_CHUNK_SIZE,'rank_encoding'=>'columns-v1','profile_defaults'=>ProfileCodec::DEFAULTS,'version_block_size'=>AssetVersions::BLOCK_SIZE,'zero_masks'=>self::SHARED_ZEROS,'compression'=>$this->compress?'gzip':'none','gzip_level'=>$this->compress?$this->gzipLevel:null,
+            'schema'=>8,'profile_encoding'=>'ordered-columns-v1','profile_chunk_size'=>self::PROFILE_CHUNK_SIZE,'rank_encoding'=>'hybrid-profile-refs-v1','rank_reference_max_blocks'=>RankCodec::MAX_PROFILE_BLOCKS,'profile_defaults'=>ProfileCodec::DEFAULTS,'version_block_size'=>AssetVersions::BLOCK_SIZE,'zero_masks'=>self::SHARED_ZEROS,'compression'=>$this->compress?'gzip':'none','gzip_level'=>$this->compress?$this->gzipLevel:null,
             'publication_fingerprint'=>getenv('ATLAS_PUBLICATION_FINGERPRINT')?:null,
             'publication_revision'=>getenv('GITHUB_SHA')?:null,
             'generated_at'=>gmdate('Y-m-d\TH:i:s\Z'),'page_size'=>self::PAGE_SIZE,'chunk_size'=>self::CHUNK_SIZE,
@@ -93,6 +94,7 @@ final class Exporter
                 'review_hours_corrected'=>(int)$pdo->query('SELECT COUNT(*) FROM review_hours WHERE hour>='.$floor)->fetchColumn(),
                 'review_hours_pending'=>(int)$pdo->query('SELECT COUNT(*) FROM hours h WHERE h.hour>='.$floor.' AND NOT EXISTS (SELECT 1 FROM review_hours r WHERE r.hour=h.hour)')->fetchColumn(),
                 'raw_archives_retained'=>false,
+                ...$audit['summary'],
                 'cross_hour_deduplication'=>false,
                 'metrics_are_github_contribution_samples'=>true,
             ],'metrics'=>self::METRICS,'regions'=>[],
@@ -101,6 +103,7 @@ final class Exporter
             'last_archive_full'=>json_decode($this->db->meta('last_archive_full','null'),true),
             'last_api_merge'=>json_decode($this->db->meta('last_api_merge','null'),true),
             'last_profiles'=>json_decode($this->db->meta('last_profiles','null'),true),
+            'last_geo'=>json_decode($this->db->meta('last_geo','null'),true),
             'last_discover'=>json_decode($this->db->meta('last_discover','null'),true),
             'last_refresh'=>json_decode($this->db->meta('last_refresh','null'),true),
             'last_collect'=>json_decode($this->db->meta('last_collect','null'),true),
@@ -118,6 +121,7 @@ final class Exporter
         $reuseZeros=$unknown>=1000 && $unknown*2>=$accounts;
 
 
+        $referenceChunks=0;$referenceRows=0;
         // Sort once per metric; use an indexed view for dense unknown-region streams.
         foreach(self::METRICS as $metric=>$name){
             $buffers=[];$pages=[];$counts=[];
@@ -126,7 +130,7 @@ final class Exporter
             $density=$pdo->query("SELECT COUNT(*) AS n,COALESCE(SUM(country='ZZ'),0) AS unknown FROM ranking WHERE $where")->fetch();
             $reuseZZ=isset($regions['ZZ']) && (int)$density['unknown']>=1000 && 2*(int)$density['unknown']>=(int)$density['n'];
             $index=[];$prefixCount=0;
-            $flush=function(string $region)use($dir,$metric,$reuseZZ,&$index,&$prefixCount,&$buffers,&$pages):void{
+            $flush=function(string $region)use($dir,$metric,$reuseZZ,&$index,&$prefixCount,&$buffers,&$pages,&$referenceChunks,&$referenceRows):void{
                 if(!$buffers[$region])return;
                 $chunk=++$pages[$region];
                 if($region==='world'&&$reuseZZ){
@@ -135,15 +139,14 @@ final class Exporter
                     if($n){$prefixCount+=$n;$index[]=[$chunk,$prefixCount];}
                 }
                 $rows=$buffers[$region];
-                $fields=array_map(static fn($r)=>['country'=>$r[1],'bot'=>(int)$r[3],'metrics_at'=>$r[4],'status'=>$r[5]],$rows);
-                $this->json("$dir/rank/$region/$metric/$chunk.json",[
-                    array_column($rows,0),array_column($rows,2),ProfileCodec::columns($fields,['country'=>'ZZ','bot'=>0,'metrics_at'=>null,'status'=>'pending'])
-                ]);
+                $encoded=RankCodec::encode($rows,self::PROFILE_CHUNK_SIZE);
+                if(isset($encoded['r'])){++$referenceChunks;$referenceRows+=count($rows);}
+                $this->json("$dir/rank/$region/$metric/$chunk.json",$encoded);
                 $buffers[$region]=[];
             };
-            $stmt=$pdo->query("SELECT login,country,$metric AS value,bot,metrics_at,status FROM ranking WHERE $where ORDER BY $metric DESC,login COLLATE NOCASE,id");
+            $stmt=$pdo->query("SELECT login,country,$metric AS value,bot,metrics_at,status,rowid-1 AS ordinal FROM ranking WHERE $where ORDER BY $metric DESC,rowid");
             while($row=$stmt->fetch()){
-                $record=[$row['login'],$row['country'],(int)$row['value'],(bool)$row['bot'],$row['metrics_at'],$row['status']];
+                $record=[$row['login'],$row['country'],(int)$row['value'],(bool)$row['bot'],$row['metrics_at'],$row['status'],(int)$row['ordinal']];
                 foreach(['world',$row['country']] as $region){
                     ++$counts[$region];
                     if($reuseZZ&&$region==='ZZ')continue;
@@ -166,9 +169,13 @@ final class Exporter
             }
         }
         $this->writeProfilesAndZeros($dir,$pdo,$regions,$manifest,$reuseZeros);
+        $manifest['rank_references']=['chunks'=>$referenceChunks,'rows'=>$referenceRows];
         $manifest['asset_versions']=$this->versions->catalogs(fn(string $path,array $values):string=>$this->json("$dir/$path",$values));
         // The manifest and coverage remain ordinary JSON and document every source/checksum.
-        $this->json("$dir/coverage.json",$pdo->query('SELECT h.*,s.raw_lines,s.invalid,s.duplicates,r.original_sha256,r.original_events,r.original_bytes,r.mirror_sha256,r.mirror_events,r.mirror_bytes,r.reconciled_at FROM hours h LEFT JOIN archive_stats s ON s.hour=h.hour LEFT JOIN archive_reconciliations r ON r.hour=h.hour WHERE h.hour>='.$floor.' AND h.hour<'.$ceiling.' ORDER BY h.hour')->fetchAll(),false);
+         $coverage=$pdo->query('SELECT h.*,s.raw_lines,s.invalid,s.duplicates,r.original_sha256,r.original_events,r.original_bytes,r.mirror_sha256,r.mirror_events,r.mirror_bytes,r.reconciled_at FROM hours h LEFT JOIN archive_stats s ON s.hour=h.hour LEFT JOIN archive_reconciliations r ON r.hour=h.hour WHERE h.hour>='.$floor.' AND h.hour<'.$ceiling.' ORDER BY h.hour')->fetchAll();
+        foreach($coverage as &$hour)$hour+=($audit['details'][$hour['hour']]??[]);
+        unset($hour);
+        $this->json("$dir/coverage.json",$coverage,false);
         $manifest['export']=['files'=>$this->files+1,'payload_bytes'=>$this->bytes,'elapsed_seconds'=>round(microtime(true)-$started,2)];
         $this->json("$dir/manifest.json",$manifest,false);
         return $manifest;
@@ -218,7 +225,7 @@ final class Exporter
         // alphabetic zero tail of the global and dense unknown-region rankings.
         // Sparse regional zero tails are intentionally materialized: a country
         // page must not fetch hundreds of global chunks for 200 rows.
-        $stmt=$pdo->query('SELECT * FROM ranking ORDER BY login COLLATE NOCASE,id');
+        $stmt=$pdo->query('SELECT * FROM ranking ORDER BY rowid');
         while($row=$stmt->fetch()){
             $profile[]=$row;
             if(count($profile)===self::PROFILE_CHUNK_SIZE)$flushProfiles();

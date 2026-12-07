@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
 require dirname(__DIR__).'/vendor/autoload.php';
-use CommitAtlas\{Archive,ArchiveRunner,AssetVersions,BulkImport,Country,CycleBudget,DailyCodec,DailyPack,Database,Delta,Exporter,GitHub,GitHubApi,Http,MetricsDelta,Publication,Reconcile,Recovery,ReviewRepair};
+use CommitAtlas\{Archive,ArchiveQuality,ArchiveRunner,AssetVersions,BulkImport,Country,CycleBudget,DailyCodec,DailyPack,Database,Delta,Exporter,GeoDiscovery,GitHub,GitHubApi,Http,MetricsDelta,Publication,RankCodec,Reconcile,Recovery,ReviewRepair};
 function check(bool $value,string $message):void { if(!$value)throw new RuntimeException($message); }
 $db=new Database(':memory:');
 $archive=new Archive($db,new Http());
@@ -102,7 +102,7 @@ try {
     check(count($zeroRows[0])===260,'Shared rows contain each eligible account once');
     $idx=json_decode(gzdecode(file_get_contents($dir.'/public/rank/world/zero-index.json.gz')),true);
     check($idx['pushes'][0]===[1,259] && $idx['reviews'][0]===[1,260],'Exact prefix counts for zero ranks');
-    check($m['schema']===7 && $m['compression']==='gzip','Compressed schema');
+    check($m['schema']===8 && $m['compression']==='gzip','Compressed schema');
     check($m['regions']['BR']['metrics']['commits']['count']===2,'Global and regional ranks agree');
     check((int)$db->pdo->query('SELECT SUM(events) FROM rolling')->fetchColumn()===2,'Rolling counter agrees with archive');
     $db->syncRolling(gmdate('Y-m-d',time()+86400));
@@ -314,6 +314,73 @@ try {
     check($large['historical']>144 && $large['mirror']>24 && $large['seconds']===1500,'Fast archive grows without more concurrency');
     $small=CycleBudget::archive(['historical_budget'=>144,'mirror_budget'=>24,'hours'=>50,'elapsed_seconds'=>200,'stop_reasons'=>['disk_reserve']]);
     check($small['historical']<144 && $small['mirror']<24,'Disk pressure shrinks archive workload');
+    $balanced=CycleBudget::archive(['workers'=>3,'sources'=>['gharchive'=>['hours'=>184,'seconds'=>1478],'opendigger'=>['hours'=>46,'seconds'=>1816]]],['gharchive'=>1192,'opendigger'=>1128],3);
+    check($balanced['seconds']===2100 && $balanced['mirror']>96 && $balanced['historical']>0,'Allocate by pending source work and measured cost');
+    check($balanced['predicted_worker_seconds']<=$balanced['seconds']*3,'Estimated work fits three workers');
+    $range=GeoDiscovery::initial($at);
+    $split=GeoDiscovery::advance($range,5000,100,$at);
+    check($split['hi']===$range['hi'] && $split['lo']>$range['lo'] && $split['page']===1,'Overfull geographic interval split without skipping earlier dates');
+    $page=GeoDiscovery::advance($split,250,100,$at);
+    check($page['page']===2 && $page['lo']===$split['lo'],'Resume a bounded geographic page');
+    $page['page']=3;
+    $next=GeoDiscovery::advance($page,250,50,$at);
+    check($next['hi']===$split['lo']-1,'Next interval begins at exact prior second');
+    check(str_contains(urldecode(GeoDiscovery::requestPath('Brasil',$split)),'location:"Brasil" created:'),'Geography query uses location and creation time');
+    check(!str_contains(GeoDiscovery::requestPath('Brasil',$split),'followers'),'No follower exclusion');
+    check(Country::resolve('Belo Horizonte')==='BR' && Country::resolve('Bengaluru')==='IN','Curated city aliases');
+    check(Country::resolve('Belo Horizonte, Germany')==='ZZ','Conflicting inferred country remains unknown');
+    $ranks=[];
+    for($i=0;$i<1000;$i++)$ranks[]=['user-'.$i,'ZZ',1,false,null,'pending',10000+$i];
+    $ref=RankCodec::encode($ranks,2048);
+    check(isset($ref['r']) && $ref['n']===1000,'Consecutive rank identities use shared profile references');
+    foreach($ranks as $i=>&$r)$r[6]=$i*2048;
+    unset($r);
+    $inline=RankCodec::encode($ranks,2048);
+    check(isset($inline[0]) && $inline[1]===['runs'=>[1,1000]],'High fan-out remains standalone with run-length counts');
+    check(Country::resolve('Georgia')==='ZZ' && Country::resolve('Georgia, USA')==='US' && Country::resolve('Tbilisi, Georgia')==='GE','Ambiguous US state and country disambiguated conservatively');
+    $qa=new Database(':memory:');
+    $baseTime=strtotime('2026-10-01T00:00:00Z');
+    $q=$qa->pdo->prepare("INSERT INTO hours VALUES (?,'fixture',?,123,'sha')");
+    for($i=0;$i<10;$i++)$q->execute([gmdate('Y-m-d\\TH:i:s\\Z',$baseTime+$i*86400),$i===9?5:1000]);
+    $h1=gmdate('Y-m-d\\TH:i:s\\Z',$baseTime);
+    $h2=gmdate('Y-m-d\\TH:i:s\\Z',$baseTime+3600);
+    $q->execute([$h2,1000]);
+    $q=$qa->pdo->prepare('INSERT INTO archive_samples VALUES (?,?)');
+    $a=str_repeat("a",16);$b=str_repeat("b",16);$c=str_repeat("c",16);
+    foreach([[$h1,$a.$b],[$h2,$b.$c]] as [$hour,$payload]){
+        $q->bindValue(1,$hour);$q->bindValue(2,$payload,\PDO::PARAM_LOB);$q->execute();
+    }
+    $audit=ArchiveQuality::audit($qa,'2026-10-01T00:00:00Z','2026-11-01T00:00:00Z');
+    check($audit['summary']['adjacent_sample_pairs']===1 && $audit['summary']['adjacent_sample_matches']===1,'Detect sampled cross-hour overlap without changing counters');
+    check($audit['summary']['volume_anomaly_hours']===1 && $audit['summary']['cross_hour_deduplication']===false,'Flag volume anomaly without claiming complete cross-hour deduplication');
+    $qa->pdo->exec("DELETE FROM hours WHERE hour='$h1'");
+    check((int)$qa->pdo->query('SELECT COUNT(*) FROM archive_samples')->fetchColumn()===1,'Fingerprint samples expire with hour checkpoints');
+    $retryDb=new Database(':memory:');
+    $rStart=gmdate('Y-m-d',time()-365*86400).'T00:00:00Z';
+    $rEnd=gmdate('Y-m-d',time()-86400).'T23:59:59Z';
+    $rNow=gmdate('Y-m-d\\TH:i:s\\Z');
+    for($id=601;$id<=606;$id++){
+        $retryDb->actorStatement()->execute(['id'=>$id,'login'=>'retry-'.$id,'bot'=>0,'seen'=>$date,'source'=>'fixture']);
+        $retryDb->pdo->prepare("UPDATE actors SET failures=1,status='retry' WHERE id=?")->execute([$id]);
+        $retryDb->pdo->prepare('INSERT INTO actor_nodes VALUES (?,?,0)')->execute([$id,'node-'.$id]);
+        $retryDb->pdo->prepare('INSERT INTO metric_parts VALUES (?,?,?,?,?,?,?)')->execute([$id,$rStart,$rEnd,2,0,null,$rNow]);
+    }
+    $retryMock=new class implements GitHubApi {
+        public int $requests=0;
+        public function github(string $path,?array $body=null):array{
+            ++$this->requests;
+            preg_match('/nodes\(ids:(\[[^]]+\])\)/',$body['query'],$matches);
+            if(!$matches)throw new RuntimeException('Expected grouped retry');
+            $nodes=[];
+            foreach(json_decode($matches[1],true) as $node){
+                $id=(int)substr($node,5);
+                $nodes[]=['databaseId'=>$id,'id'=>$node,'login'=>'retry-'.$id,'location'=>'Brazil','contributionsCollection'=>['contributionCalendar'=>['totalContributions'=>5]]];
+            }
+            return ['data'=>['g0'=>$nodes,'rateLimit'=>['remaining'=>100]]];
+        }
+    };
+    $rs=(new GitHub($retryDb,$retryMock))->refresh(6,20);
+    check($rs['updated']===6 && $rs['retry_grouped_accounts']===6 && $retryMock->requests===2,'Same-window partial fields are recovered in two grouped requests instead of six singletons');
     $freshDb=new Database(':memory:');
     foreach([[301,6,1,true],[302,10,1,false],[303,31,1,false],[304,89,0,false],[305,91,0,false],[306,8,1,true],[307,0,null,true]] as [$id,$age,$value,$active]){
         $sample=gmdate('Y-m-d\\TH:i:s\\Z',time()-$age*86400);
@@ -593,6 +660,28 @@ try {
     $rejected=false;try{MetricsDelta::merge($apiBase,$deltaApiPath);}catch(RuntimeException){$rejected=true;}
     check($rejected,'Same API generation cannot be merged twice');
     check((int)$apiBase->pdo->query('SELECT count(*) FROM pragma_foreign_key_check')->fetchColumn()===0,'Foreign keys intact after API merge');
+    $geoBase=new Database($dir.'/geo-base.sqlite');
+    $geoBase->setMeta('checkpoint_generation','geo-base');
+    $geoBase->actorStatement()->execute(['id'=>41,'login'=>'already-verified','bot'=>0,'seen'=>$date,'source'=>'fixture']);
+    $geoBase->pdo->exec("UPDATE actors SET country='BR',profile_at='2026-12-01T00:00:00Z',commits=567,metrics_at='2026-12-01T00:00:00Z',contributions=678,all_contributions=789,status='ok' WHERE id=41");
+    $geoBase->suppress([43]);
+    MetricsDelta::plan($geoBase,$dir.'/geo-plan.sqlite',0,0);
+    $geoWork=new Database($dir.'/geo-plan.sqlite');
+    GeoDiscovery::createTable($geoWork);
+    foreach([41,42,43,44] as $id)$geoWork->actorStatement()->execute(['id'=>$id,'login'=>'geo-'.$id,'bot'=>0,'seen'=>'1970-01-01T00:00:00Z','source'=>'github-location-search']);
+    $q=$geoWork->pdo->prepare('INSERT INTO geo_verified VALUES (?,?,?,?,?)');
+    $q->execute([41,'newer-geo-41','GB','2026-12-05T00:00:00Z','node41']);
+    $q->execute([42,'geo-42','FR','2026-12-05T00:00:00Z','node42']);
+    $q->execute([44,'geo-44','PT','2026-12-05T00:00:00Z','node44']);
+    $geoWork->setMeta('geo_state','{"cursor":17,"ranges":{}}');
+    MetricsDelta::seal($geoWork,$dir.'/geo-delta.sqlite');
+    $geoBase->suppress([44]);
+    MetricsDelta::merge($geoBase,$dir.'/geo-delta.sqlite');
+    check($geoBase->pdo->query('SELECT country FROM actors WHERE id=41')->fetchColumn()==='GB','Verified geo data can enrich an account outside plan');
+    check((int)$geoBase->pdo->query('SELECT commits FROM actors WHERE id=41')->fetchColumn()===567,'Geographic enrichment preserves annual counts');
+    check($geoBase->pdo->query('SELECT country FROM actors WHERE id=42')->fetchColumn()==='FR','New verified geo account inserted');
+    check((int)$geoBase->pdo->query('SELECT count(*) FROM actors WHERE id IN (43,44)')->fetchColumn()===0,'Geo discoveries respect suppression at planning and merge');
+    check($geoBase->meta('geo_state')==='{"cursor":17,"ranges":{}}','Geographic cursor persists across API checkpoints');
     $mergeBase=new Database(':memory:');
     $mergeBase->actorStatement()->execute(['id'=>1,'login'=>'old','bot'=>0,'seen'=>'1970-01-01T00:00:00Z','source'=>'fixture']);
     $mergeBase->pdo->exec("UPDATE actors SET commits=123,metrics_at='2026-01-01' WHERE id=1");

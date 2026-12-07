@@ -570,3 +570,70 @@ The scheduler retains eligibility for all accounts and serial requests.
 These choices improve useful coverage, not a proof of global Top-K or
 a one-week exact census. A later successful deployment permits pruning
 superseded Pages upload artifacts from completed runs of this workflow.
+
+## Adaptive source cost, directed geography and schema 8 (2026-12-06)
+
+The archive planner computes eligible missing hours per source, estimates
+worker-seconds per file from measured throughput, and chooses proportional
+coverage of the remaining cost rather than equal file counts. It can use
+2,100 seconds of parallel collection while reserving time for merge and
+upload; disk-pressure/worker-error fallback remains bounded. Greedy
+load balancing uses measured per-source cost. Typical bounded files use
+in-memory SQLite staging, larger files retain disk staging; connections
+reuse TLS. The 365-day boundary and sealed nonoverlapping-hour merges
+remain unchanged.
+
+The geography lane uses the official GitHub user search with location and
+creation-time intervals, splits intervals with more than 1,000 results,
+and persists per-term interval/page cursors. It rotates all ISO locations
+and curated aliases, not follower thresholds. Up to 48 serial search
+requests and 300 seconds per full cycle, with at least 2.5 seconds between
+search starts and persisted API cooldowns. GraphQL verifies batches of
+at most 64 opaque node IDs and their numeric account IDs and actual public
+locations. Search results alone never assign a country. Incomplete
+responses are retried; finished search ranges are revisited after 90 days
+because profile locations can change. The search index is not an exhaustive
+population. Geo-only verified fields are merged separately from planned
+annual samples, preserving existing contributions and suppressions. Raw
+location strings are not retained. A live 3-day Brazil search returned 75
+candidates, all verified by two GraphQL queries; 73 resolved to Brazil and
+2 remained unknown in 1.96 s. This is a smoke test, not a global yield
+guarantee.
+
+Schema 8 uses the profile stream as a shared ordinal dictionary. A rank
+chunk with at least 100 positions can use signed delta/unsigned LEB128
+references when at most three profile blocks are needed; other chunks
+remain standalone. Equal count runs are compacted. Browser decoding
+verifies asset hashes and rejects invalid ordinals, lengths and fan-out.
+A complete comparison on 832,547 real accounts at gzip level 9: schema 7
+18,696,129 bytes and 16.91 s; schema 8 15,293,095 bytes and 20.31 s.
+All 1,244,638 positive positions in 1,597 chunks match; all profile,
+zero-tail and index files match. 591 reference chunks (588,905 positions).
+18.2% smaller; the extra export CPU on the sample is a trade-off, not a
+claimed speedup. Schema 7 remains readable by the new browser code.
+
+Retries with identical missing contribution fields, sample intervals and
+verified node IDs are grouped (up to six); identity recovery remains
+separate and failures are deferred, not expanded recursively. Test:
+six partial accounts resolved in two requests. Annual GraphQL totals
+remain dated samples; there is no demonstrated exact low-cost replacement
+for GitHub commit and restricted contribution counts.
+
+New archive hours retain a deterministic 1/1,024 sample of compact
+fingerprints (not event JSON or actor IDs); compare adjacent hours when
+both were sampled and expose pair/sample counts. An opt-out invalidates
+affected historical samples, and stale samples expire with hour metadata.
+Source-relative median anomalies flag <25% or >400% volume against at
+least eight comparable hours, without discarding events. Previously
+processed hours are not re-downloaded. Sampling does not prove absence of
+duplicates and does not claim exact cross-hour deduplication.
+
+Checkpoint compression benchmark: 207 MB real historical SQLite,
+deflate level 6: 60.33 MB / 6.03 s; zstd level 6: 59.73 MB / 2.96 s;
+zstd level 9: 57.38 MB / 4.47 s (local CPU, not hosted end-to-end time).
+An adjacent historical checkpoint pair differed in 45,373 of 50,620
+4 KiB pages (89.6%); compressed physical delta was 55.4 MB, compared
+with a 59.7 MB compressed full target. Physical page deltas are therefore
+not enabled: they save little and restoring requires the old checkpoint
+plus the delta. Prefer bounded logical replay of the sealed archive/API
+mutations, with a verified full checkpoint fallback.

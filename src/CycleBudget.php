@@ -7,7 +7,7 @@ final class CycleBudget
 {
     public static function api(array $profiles,array $refresh,int $graphqlRetry,int $restRetry,int $now,bool $full):array
     {
-        if(!$full)return ['total_seconds'=>245,'profile_seconds'=>20,'profile_limit'=>512,'annual_limit'=>600,'rest_seconds'=>45,'rest_pages'=>10,'rest_max_seconds'=>45];
+        if(!$full)return ['total_seconds'=>245,'profile_seconds'=>20,'profile_limit'=>512,'annual_limit'=>600,'rest_seconds'=>45,'rest_pages'=>10,'rest_max_seconds'=>45,'geo_seconds'=>0,'geo_requests'=>0];
         $rate=(float)($profiles['updated']??0)/max(1.0,(float)($profiles['elapsed_seconds']??1));
         $profileSeconds=($profiles['attempted']??0)>=64 ? ($rate>=20?180:($rate<5?90:120)) : 120;
         $profileLimit=max(4000,min(8000,(int)ceil($rate*$profileSeconds*1.4)));
@@ -17,11 +17,34 @@ final class CycleBudget
         if($graphqlRetry>$now+300)$profileSeconds=0;
         return ['total_seconds'=>2700,'profile_seconds'=>$profileSeconds,'profile_limit'=>$profileLimit,
             'annual_limit'=>$annualLimit,'rest_seconds'=>$restSeconds,'rest_pages'=>500,
-            'rest_max_seconds'=>600];
+            'rest_max_seconds'=>600,'geo_seconds'=>300,'geo_requests'=>48];
     }
 
-    public static function archive(array $last):array
+    public static function archive(array $last,?array $pending=null,int $workers=3):array
     {
+        if($pending!==null&&isset($last['sources'])){
+            $costs=[];
+            foreach(['gharchive'=>10.0,'opendigger'=>45.0] as $source=>$fallback){
+                $stats=$last['sources'][$source]??[];
+                $costs[$source]=($stats['hours']??0)>0?max(1.0,(float)$stats['seconds']/(int)$stats['hours']):$fallback;
+            }
+            $stops=$last['stop_reasons']??[];
+            $constrained=in_array('disk_reserve',$stops,true)||($last['worker_errors']??0)>0;
+            $workers=max(1,min($workers,(int)($last['workers']??$workers)));
+            // Match the available parallel API lane while keeping ample time
+            // for worker merge, packing, integrity checks and upload.
+            $seconds=$constrained?1500:2100;
+            $capacity=$seconds*$workers*($constrained?0.60:0.82);
+            $remaining=0.0;
+            foreach($costs as $source=>$cost)$remaining+=max(0,(int)($pending[$source]??0))*$cost;
+            $share=$remaining>0?min(1.0,$capacity/$remaining):0.0;
+            $original=max(0,(int)($pending['gharchive']??0));
+            $mirror=max(0,(int)($pending['opendigger']??0));
+            $h=min($original,720,max($original?1:0,(int)floor($original*$share)));
+            // Always leave room for recently available mirror hours.
+            $m=min($mirror,240,max(min($mirror,24),(int)floor($mirror*$share)));
+            return ['historical'=>$h,'mirror'=>$m,'seconds'=>$seconds,'cost_seconds'=>$costs,'pending'=>$pending,'predicted_worker_seconds'=>round($h*$costs['gharchive']+$m*$costs['opendigger'],2)];
+        }
         $historical=max(72,min(480,(int)($last['historical_budget']??144)));
         $mirror=max(12,min(96,(int)($last['mirror_budget']??24)));
         if(!isset($last['elapsed_seconds']))return ['historical'=>$historical,'mirror'=>$mirror,'seconds'=>1500];
@@ -71,9 +94,14 @@ final class CycleBudget
         }
         // The annual lane can use time not spent on profile discovery. REST
         // enumeration is always last so unplanned samples cannot be created.
-        $annualSeconds=max(0,min($full?2550:180,$deadline-time()-$plan['rest_seconds']));
+        $geoSeconds=$full&&(int)$db->meta('search_retry_at','0')<=time()&&(int)$db->meta('graphql_retry_at','0')<=time()?$plan['geo_seconds']:0;
+        $annualSeconds=max(0,min($full?2550:180,$deadline-time()-$plan['rest_seconds']-$geoSeconds));
         if($annualSeconds>0&&(int)$db->meta('graphql_retry_at','0')<=time()){
             $run('annual',fn()=>(new GitHub($db,new Http($token)))->refresh($plan['annual_limit'],$annualSeconds));
+        }
+        if($geoSeconds>0&&(int)$db->meta('graphql_retry_at','0')<=time()){
+            $geoSeconds=max(0,min($geoSeconds,$deadline-time()-$plan['rest_seconds']));
+            if($geoSeconds>5)$run('geo',fn()=>(new GeoDiscovery($db,new Http($token)))->run($geoSeconds,$plan['geo_requests']));
         }
         $restSeconds=max(0,min($plan['rest_max_seconds'],$deadline-time()));
         if($restSeconds>0&&(int)$db->meta('rest_retry_at','0')<=time()){

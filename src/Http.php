@@ -8,8 +8,9 @@ use RuntimeException;
 final class Http implements GitHubApi
 {
     private ?\CurlHandle $githubHandle = null;
+    private ?\CurlHandle $archiveHandle = null;
     private array $lastHeaders = [];
-    private array $telemetry = ['graphql_requests'=>0,'graphql_seconds'=>0.0,'rest_requests'=>0,'rest_seconds'=>0.0,'http_status'=>[]];
+    private array $telemetry = ['graphql_requests'=>0,'graphql_seconds'=>0.0,'rest_requests'=>0,'rest_seconds'=>0.0,'search_requests'=>0,'search_seconds'=>0.0,'http_status'=>[]];
     private array $blocked = [];
     private array $limits = [];
     public function __construct(private readonly string $token = '') {}
@@ -47,7 +48,7 @@ final class Http implements GitHubApi
         }
         $responseHeaders = [];
         // Retain the connection and TLS session across serial API queries.
-        $ch = $github ? ($this->githubHandle ??= curl_init()) : curl_init();
+        $ch = $github ? ($this->githubHandle ??= curl_init()) : ($this->archiveHandle ??= curl_init());
         curl_reset($ch);
         curl_setopt($ch, CURLOPT_URL, $url);
         curl_setopt_array($ch, [
@@ -84,9 +85,6 @@ final class Http implements GitHubApi
             $code = curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
             return ['status'=>$code, 'headers'=>$responseHeaders, 'body'=>$out === null ? $raw : null];
         } finally {
-            if (!$github) {
-                curl_close($ch);
-            }
             if (is_resource($out)) {
                 fclose($out);
             }
@@ -95,7 +93,7 @@ final class Http implements GitHubApi
 
     public function github(string $path, ?array $body = null): array
     {
-        $resource = $path === 'graphql' ? 'graphql' : 'rest';
+        $resource = $path === 'graphql' ? 'graphql' : (str_starts_with($path,'search/')?'search':'rest');
         if (($this->blocked[$resource] ?? 0)>time()) {
             throw new RateLimit($this->blocked[$resource],resource:$resource);
         }

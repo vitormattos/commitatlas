@@ -124,11 +124,63 @@ function decodeProfiles(data){
     if(ids.length!==logins.length)throw new Error('Invalid profile block');
     return expandColumns(columns,manifest.profile_defaults,ids.length).map((r,i)=>({...r,id:ids[i],login:logins[i]}));
 }
+function decodeRankCounts(values,n){
+    if(Array.isArray(values)){
+        if(values.length!==n)throw new Error('Invalid rank count vector');
+        return values;
+    }
+    const runs=values?.runs;
+    if(!Array.isArray(runs)||runs.length%2)throw new Error('Invalid rank count runs');
+    const counts=[];
+    for(let i=0;i<runs.length;i+=2){
+        const value=runs[i],length=runs[i+1];
+        if(!Number.isSafeInteger(value)||value<0||!Number.isInteger(length)||length<1||counts.length+length>n)
+            throw new Error('Invalid rank count run');
+        for(let j=0;j<length;j++)counts.push(value);
+    }
+    if(counts.length!==n)throw new Error('Incomplete rank count runs');
+    return counts;
+}
 function decodeRanks(data){
-    const [logins,counts,columns]=data;
-    if(logins.length!==counts.length)throw new Error('Invalid rank block');
+    const [logins,encoded,columns]=data;
+    const counts=decodeRankCounts(encoded,logins.length);
     return expandColumns(columns,{country:'ZZ',bot:0,metrics_at:null,status:'pending'},logins.length)
         .map((r,i)=>[logins[i],r.country,counts[i],Boolean(r.bot),r.metrics_at,r.status]);
+}
+function decodeRankOrdinals(data){
+    if(!Number.isInteger(data.n)||data.n<1||data.n>(manifest.chunk_size||1000)||typeof data.r!=='string')
+        throw new Error('Invalid profile reference block');
+    const raw=atob(data.r),ordinals=[];
+    let offset=0,previous=0;
+    while(offset<raw.length&&ordinals.length<data.n){
+        let value=0,factor=1,byte;
+        do{
+            if(offset>=raw.length||factor>2**49)throw new Error('Invalid profile reference integer');
+            byte=raw.charCodeAt(offset++);
+            value+=(byte&127)*factor;factor*=128;
+        }while(byte&128);
+        if(!Number.isSafeInteger(value))throw new Error('Invalid profile reference delta');
+        const delta=value%2?-(value+1)/2:value/2;
+        const ordinal=previous+delta;
+        if(!Number.isSafeInteger(ordinal)||ordinal<0||ordinal>=manifest.accounts)
+            throw new Error('Profile reference out of range');
+        ordinals.push(ordinal);previous=ordinal;
+    }
+    if(offset!==raw.length||ordinals.length!==data.n)throw new Error('Incomplete profile references');
+    return ordinals;
+}
+async function decodeRankReferences(data,metric,signal){
+    const ordinals=decodeRankOrdinals(data);
+    const size=manifest.profile_chunk_size;
+    if(!Number.isInteger(size)||size<1)throw new Error('Invalid profile block size');
+    const blocks=[...new Set(ordinals.map(o=>Math.floor(o/size)+1))];
+    if(blocks.length>3)throw new Error('Excessive profile reference fan-out');
+    const values=new Map(await Promise.all(blocks.map(async b=>[b,await cached('rank/world/profiles/'+b+'.json',signal)])));
+    return ordinals.map(o=>{
+        const r=values.get(Math.floor(o/size)+1)?.[o%size];
+        if(!r||!Number.isSafeInteger(r[metric])||r[metric]<0)throw new Error('Invalid referenced rank value');
+        return [r.login,r.country,r[metric],Boolean(r.bot),r.metrics_at,r.status];
+    });
 }
 async function lookupProfiles(name,signal){
     if(manifest.profile_encoding==='ordered-columns-v1'){
@@ -189,7 +241,10 @@ async function cached(path,signal) {
     let data=await get(path,signal);
     if(manifest.schema>=7){
         if(/^rank\/world\/profiles\/\d+\.json$/.test(path))data=decodeProfiles(data);
-        else if(/^rank\/[^/]+\/(commits|contributions|all_contributions|events|pushes|prs|issues|reviews)\/\d+\.json$/.test(path))data=decodeRanks(data);
+        else {
+            const rank=path.match(/^rank\/[^/]+\/(commits|contributions|all_contributions|events|pushes|prs|issues|reviews)\/\d+\.json$/);
+            if(rank)data=manifest.schema>=8&&data?.r!==undefined?await decodeRankReferences(data,rank[1],signal):decodeRanks(data);
+        }
     }
     if(signal?.aborted)throw new DOMException('Aborted','AbortError');
     chunkCache.set(path,data);
@@ -310,6 +365,9 @@ function renderSummary(code){
         if(manifest.countries_resolved!==undefined)coverage+=' '+number(manifest.profiles_checked)+' locations checked; '+number(manifest.countries_resolved??0)+' accounts assigned a country.';
         const weak=manifest.archive_quality?.legacy_hours_after_mirror_start;
         if(weak)coverage+=' '+weak+' older low-fidelity hours await source verification.';
+        const quality=manifest.archive_quality;
+        if(quality?.volume_anomaly_hours)coverage+=' '+number(quality.volume_anomaly_hours)+' source hours flagged for volume review (not discarded).';
+        if(quality?.adjacent_sample_pairs)coverage+=' Cross-hour sample audit: '+number(quality.adjacent_sample_pairs)+' adjacent pairs, '+number(quality.adjacent_sample_matches||0)+' matching sampled fingerprints; not an exact deduplication.';
         const reviewPending=manifest.archive_quality?.review_hours_pending;
         if(reviewPending)coverage+=' Review counts are partial: '+number(reviewPending)+' processed hours await one-time correction.';
     }else{

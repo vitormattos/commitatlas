@@ -120,6 +120,9 @@ SQL);
                 foreach($newSuppressed as $id)DailyPack::excludeAccount($pdo,(int)$id);
             }
             $pdo->exec('INSERT INTO main.hours SELECT * FROM incoming.hours');
+            if($pdo->query("SELECT 1 FROM incoming.sqlite_master WHERE name='archive_samples'")->fetchColumn() &&
+                !$pdo->query('SELECT id FROM main.suppressed EXCEPT SELECT id FROM incoming.suppressed LIMIT 1')->fetchColumn())
+                $pdo->exec('INSERT INTO main.archive_samples SELECT * FROM incoming.archive_samples');
             $pdo->exec('INSERT INTO main.archive_stats SELECT * FROM incoming.archive_stats');
             $pdo->exec('INSERT INTO main.review_hours SELECT * FROM incoming.review_hours');
             $pdo->exec('DELETE FROM main.archive_failures WHERE hour IN (SELECT hour FROM incoming.hours)');

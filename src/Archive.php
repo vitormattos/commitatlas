@@ -156,6 +156,10 @@ final class Archive
         if($stream===false)throw new RuntimeException('Cannot read archive');
         $pdo=$this->db->pdo;
         $pdo->exec('DROP TABLE IF EXISTS temp.stage');
+        // Normal files fit a bounded in-memory SQLite staging table on
+        // the runner. Keep disk staging for unusually large inputs.
+        $inMemory=($manifest!==null?$manifest['event_count']<=750000&&$bytes<=400000000:$bytes<=80000000) && getenv('ATLAS_DISK_STAGE')!=='1';
+        if($inMemory)$pdo->exec('PRAGMA temp_store=MEMORY');
         // Keep deduplication and aggregation on disk, not a huge PHP associative array.
         $pdo->exec('CREATE TEMP TABLE stage (
             fingerprint BLOB PRIMARY KEY, id INTEGER NOT NULL, login TEXT NOT NULL,
@@ -225,6 +229,10 @@ pushes=pushes+excluded.pushes,prs=prs+excluded.prs,issues=issues+excluded.issues
 SQL);
             $rolling->execute([$this->db->meta('rolling_start'),$this->db->meta('rolling_end')]);
             $pdo->prepare('INSERT INTO hours VALUES (?,?,?,?,?)')->execute([$hour,$source,$total,$bytes,$sha]);
+            if(!$legacy){
+                $sample=$pdo->prepare('INSERT INTO archive_samples VALUES (?,?)');
+                $sample->bindValue(1,$hour);$sample->bindValue(2,ArchiveQuality::sample($pdo),PDO::PARAM_LOB);$sample->execute();
+            }
             if(!$legacy)$pdo->prepare('INSERT INTO review_hours VALUES (?)')->execute([$hour]);
             $pdo->prepare('DELETE FROM archive_failures WHERE hour=?')->execute([$hour]);
             $pdo->prepare('INSERT INTO archive_stats VALUES (?,?,?,?) ON CONFLICT(hour) DO UPDATE SET raw_lines=excluded.raw_lines,invalid=excluded.invalid,duplicates=excluded.duplicates')->execute([$hour,$lines,$invalid,$lines-$invalid-$total]);
@@ -237,6 +245,7 @@ SQL);
             gzclose($stream);
             unset($insert);
             $pdo->exec('DROP TABLE IF EXISTS temp.stage');
+            if($inMemory)$pdo->exec('PRAGMA temp_store=FILE');
         }
     }
 }

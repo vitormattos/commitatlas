@@ -162,6 +162,8 @@ SQL);
                     $pdo->exec("INSERT INTO main.rolling(actor_id,events,pushes,prs,issues,reviews) SELECT d.* FROM repair_diff d JOIN main.actors a ON a.id=d.actor_id WHERE 1=1 ON CONFLICT(actor_id) DO UPDATE SET events=events+excluded.events,pushes=pushes+excluded.pushes,prs=prs+excluded.prs,issues=issues+excluded.issues,reviews=reviews+excluded.reviews");
                     $pdo->exec("DELETE FROM main.rolling WHERE events=0");
                     $pdo->exec('DROP TABLE repair_diff');
+                    // The old fingerprint sample describes the superseded source.
+                    $pdo->exec("DELETE FROM main.archive_samples WHERE hour IN (SELECT hour FROM replacement.hours)");
                     $pdo->exec("UPDATE main.hours SET source=r.source,events=r.events,bytes=r.bytes,sha256=r.sha256 FROM replacement.hours r WHERE main.hours.hour=r.hour");
                     $pdo->exec('INSERT INTO main.archive_stats SELECT * FROM replacement.archive_stats');
                     $pdo->exec('INSERT OR IGNORE INTO main.review_hours SELECT * FROM replacement.review_hours');

@@ -36,6 +36,7 @@ final class Publication
         $stmt->closeCursor();
         $stmt=$pdo->prepare('SELECT COUNT(*) FROM archive_failures WHERE hour>=?');$stmt->execute([$floor]);$add((int)$stmt->fetchColumn());
         $add((int)$pdo->query('SELECT COUNT(*) FROM metric_parts')->fetchColumn());
+        $add((int)$pdo->query('SELECT COUNT(*) FROM archive_samples')->fetchColumn());
         $stmt=$pdo->prepare('SELECT COUNT(*) FROM actors WHERE COALESCE(window_end,metrics_at)>=?');
         $stmt->execute([gmdate('Y-m-d\TH:i:s\Z',$now-7*86400)]);$add((int)$stmt->fetchColumn());
         return hash_final($hash);

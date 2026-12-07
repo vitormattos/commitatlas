@@ -14,7 +14,7 @@ use RuntimeException;
 final class MetricsDelta
 {
     private const META=['users_since','rest_retry_at','graphql_retry_at','graphql_batch_v3','graphql_heavy_batch_v1',
-        'last_discover','last_profiles','last_refresh','last_api_cycle'];
+        'last_discover','last_profiles','last_refresh','last_api_cycle','geo_state','search_retry_at','last_geo'];
     private const ACTOR_COLUMNS='id,login,country,bot,seen_at,discovery,profile_at,metrics_at,next_attempt,failures,commits,contributions,all_contributions,status,window_start,window_end';
 
     private static function attach(PDO $pdo,string $name,string $path):void
@@ -115,6 +115,10 @@ final class MetricsDelta
             $pdo->exec("INSERT INTO out.actors($cols) SELECT $cols FROM main.actors WHERE id IN (SELECT id FROM api_dirty)");
             $pdo->exec('INSERT INTO out.actor_nodes SELECT * FROM main.actor_nodes WHERE actor_id IN (SELECT id FROM out.actors)');
             $pdo->exec('INSERT INTO out.metric_parts SELECT * FROM main.metric_parts WHERE actor_id IN (SELECT id FROM out.actors)');
+            if($pdo->query("SELECT 1 FROM main.sqlite_master WHERE name='geo_verified'")->fetchColumn()){
+                $pdo->exec("CREATE TABLE out.geo_verified(actor_id INTEGER PRIMARY KEY REFERENCES actors(id) ON DELETE CASCADE,login TEXT NOT NULL,country TEXT NOT NULL,checked_at TEXT NOT NULL,node_id TEXT NOT NULL)");
+                $pdo->exec("INSERT INTO out.geo_verified SELECT g.* FROM main.geo_verified g JOIN out.actors a ON a.id=g.actor_id");
+            }
             $pdo->commit();
         }catch(\Throwable $e){
             if($pdo->inTransaction())$pdo->rollBack();
@@ -182,6 +186,11 @@ SELECT n.actor_id,n.node_id,0 FROM incoming.actor_nodes n JOIN main.actors a ON 
 WHERE n.node_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM incoming.api_planned p WHERE p.id=n.actor_id)
 ON CONFLICT(actor_id) DO UPDATE SET node_id=excluded.node_id,resolve_required=0
 SQL);
+            if($pdo->query("SELECT 1 FROM incoming.sqlite_master WHERE name='geo_verified'")->fetchColumn()){
+                $bad=(int)$pdo->query("SELECT COUNT(*) FROM incoming.geo_verified g LEFT JOIN incoming.actors a ON a.id=g.actor_id WHERE a.id IS NULL OR length(g.country)<>2 OR g.country GLOB '*[^A-Z]*' OR length(g.node_id)=0 OR length(g.node_id)>512 OR g.checked_at NOT GLOB '????-??-??T??:??:??Z'")->fetchColumn();
+                if($bad)throw new RuntimeException('Invalid verified geo delta');
+                GeoDiscovery::apply($base,'incoming');
+            }
             // Only API-owned metadata is eligible to move. Never change the
             // archive cursor, rolling window, or base generation.
             foreach(self::META as $key){

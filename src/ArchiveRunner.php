@@ -46,9 +46,18 @@ final class ArchiveRunner
         return $result;
     }
 
-    public static function partition(array $targets,int $workers): array
+    public static function partition(array $targets,int $workers,array $costs=[]): array
     {
         $groups=array_fill(0,$workers,[]);
+        if($costs){
+            $loads=array_fill(0,$workers,0.0);
+            foreach(array_unique($targets) as $hour){
+                $worker=array_search(min($loads),$loads,true);
+                $groups[$worker][]=$hour;
+                $loads[$worker]+=max(1.0,(float)($costs[Archive::sourceFor($hour)]??10));
+            }
+            return array_values(array_filter($groups));
+        }
         // Round-robin each source independently to distribute the larger OpenDigger files.
         $offsets=[];
         foreach(array_unique($targets) as $hour){
@@ -60,13 +69,13 @@ final class ArchiveRunner
         return array_values(array_filter($groups));
     }
 
-    public static function parallel(Database $base,string $path,array $targets,int $seconds,int $workers): array
+    public static function parallel(Database $base,string $path,array $targets,int $seconds,int $workers,array $costs=[]): array
     {
         $free=disk_free_space(dirname($path));
         // A third process is useful only when the runner can accommodate
         // concurrent large compressed downloads and SQLite staging files.
         if($workers>2&&($free===false||$free<16*1024*1024*1024))$workers=2;
-        $groups=self::partition($targets,$workers);
+        $groups=self::partition($targets,$workers,$costs);
         if(count($groups)<=1){
             $db=Delta::create($base,$path,$targets);
             return self::run($db,new Archive($db,new Http()),$targets,$seconds);

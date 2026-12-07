@@ -7,7 +7,7 @@ import {gzipSync} from 'node:zlib';
 const plain=await fs.readFile(new URL('../source/assets/site.js',import.meta.url),'utf8');
 const end=plain.indexOf("$('lookup').addEventListener");
 assert.ok(end>0);
-const program=plain.slice(0,end)+'\nthis.setManifest=m=>{manifest=m;chunkCache.clear();catalogCache.clear();};this.api={get,cached,profileRows,rankingRows,versionGroup,lookupProfiles,decodeRanks,decodeProfiles,countryUrl,routeState,navigateRegion,account,regionSummary,renderSummary};';
+const program=plain.slice(0,end)+'\nthis.setManifest=m=>{manifest=m;chunkCache.clear();catalogCache.clear();};this.api={get,cached,profileRows,rankingRows,versionGroup,lookupProfiles,decodeRanks,decodeProfiles,countryUrl,routeState,navigateRegion,account,regionSummary,renderSummary,decodeRankOrdinals,decodeRankReferences,decodeRankCounts};';
 const encode=value=>Buffer.from(JSON.stringify(value));
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex').slice(0,32);
 const payloads=new Map();
@@ -28,7 +28,7 @@ payloads.set('/data/rank/world/events/128.json.gz',gzipSync(encode([['alice','ZZ
 payloads.set('/data/users/abc.json.gz',gzipSync(encode([[1,2,3,4,5],['Alice','Bob','alice','bot[bot]','other'],{country:{s:[2,'BR']},commits:{s:[1,0]},events:[0,1,2,3,4]}])));
 let corrupt=false,transparent=false;
 const ctx=vm.createContext({
-    URL,Response,Blob,TextDecoder,DecompressionStream,DOMException,Uint8Array,crypto:webcrypto,
+    URL,Response,Blob,TextDecoder,DecompressionStream,DOMException,Uint8Array,atob,crypto:webcrypto,
     location:{href:'https://test.invalid/br/?metric=commits&page=2'},
     document:{currentScript:{src:'https://test.invalid/assets/site.js?v=123'},querySelector:()=>null},
     fetch:async (u,opts)=>{
@@ -199,3 +199,13 @@ assert.equal(elements.known.textContent,'400');
 assert.equal(elements.hours.textContent,(3000).toLocaleString());
 assert.equal(elements['activity-label'].textContent,'Archive hours processed');
 console.log('Regional summary tests passed: local totals, pending/fresh coverage context, empty and unresolved regions, global-only archive coverage.');
+
+ctx.setManifest({...schema7,schema:8,accounts:5,profile_chunk_size:2,chunk_size:1000});
+const ref={r:Buffer.from([0,4,1]).toString('base64'),n:3};
+assert.equal(JSON.stringify(ctx.api.decodeRankOrdinals(ref)),JSON.stringify([0,2,1]));
+const referenced=await ctx.api.decodeRankReferences(ref,'events');
+assert.equal(JSON.stringify(referenced.map(r=>[r[0],r[2]])),JSON.stringify([['aaa',1],['alice',0],['Alice',0]]));
+assert.equal(JSON.stringify(ctx.api.decodeRankCounts({runs:[5,2,0,3]},5)),JSON.stringify([5,5,0,0,0]));
+assert.throws(()=>ctx.api.decodeRankCounts({runs:[1,6]},5),/Invalid rank count run/);
+assert.throws(()=>ctx.api.decodeRankOrdinals({r:Buffer.from([20]).toString('base64'),n:1}),/out of range/);
+console.log('Hybrid rank references and run-length vectors passed.');

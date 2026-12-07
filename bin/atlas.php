@@ -25,15 +25,18 @@ try {
             $mirror=max(0,(int)($argv[4]??1));
             $workers=max(1,min(3,(int)($argv[5]??1)));
             $adaptive=getenv('ATLAS_ADAPTIVE_ARCHIVE')==='1' && $deltaPath!==null;
+            $latest=(new DateTimeImmutable('now UTC'))->modify('-3 hours')->setTime((int)gmdate('G',time()-10800),0);
             if($adaptive){
-                $budget=CycleBudget::archive(json_decode($db->meta('last_archive_full','{}'),true)?:[]);
+                $last=json_decode($db->meta('last_archive_full','{}'),true)?:[];
+                $pending=['gharchive'=>0,'opendigger'=>0];
+                foreach($archive->targets($latest,8760,8760) as $hour)++$pending[Archive::sourceFor($hour)];
+                $budget=CycleBudget::archive($last,$pending,$workers);
                 $max=$budget['historical'];$mirror=$budget['mirror'];$seconds=$budget['seconds'];
                 echo json_encode(['archive_budget'=>$budget],JSON_THROW_ON_ERROR)."\n";
             }
-            $latest=(new DateTimeImmutable('now UTC'))->modify('-3 hours')->setTime((int)gmdate('G',time()-10800),0);
             $targets=$archive->targets($latest,$max,$mirror);
             if($deltaPath!==null){
-                $summary=ArchiveRunner::parallel($db,$deltaPath,$targets,$seconds,$workers);
+                $summary=ArchiveRunner::parallel($db,$deltaPath,$targets,$seconds,$workers,$budget['cost_seconds']??[]);
                 if(getenv('ATLAS_PACK_DELTA')==='1'){
                     $out=new Database($deltaPath);
                     $summary['packed_daily']=DailyPack::pack($out,120,12000000,null,true);

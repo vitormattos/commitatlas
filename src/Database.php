@@ -60,6 +60,10 @@ CREATE TABLE IF NOT EXISTS archive_stats (
     hour TEXT PRIMARY KEY REFERENCES hours(hour) ON DELETE CASCADE,
     raw_lines INTEGER NOT NULL, invalid INTEGER NOT NULL, duplicates INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS archive_samples (
+    hour TEXT PRIMARY KEY REFERENCES hours(hour) ON DELETE CASCADE,
+    payload BLOB NOT NULL
+);
 CREATE TABLE IF NOT EXISTS review_hours (
     hour TEXT PRIMARY KEY REFERENCES hours(hour) ON DELETE CASCADE
 );
@@ -269,7 +273,12 @@ SQL);
                     throw new RuntimeException('Opt-out IDs must be positive integers');
                 }
                 $insert->execute([$id]);
-                if($insert->rowCount()>0)DailyPack::excludeAccount($this->pdo,$id);
+                if($insert->rowCount()>0){
+                    DailyPack::excludeAccount($this->pdo,$id);
+                    // Hash samples do not retain actor IDs. Invalidate them
+                    // when a newly suppressed account cannot be removed alone.
+                    $this->pdo->exec('DELETE FROM archive_samples');
+                }
                 $delete->execute([$id]);
             }
             $this->pdo->commit();
