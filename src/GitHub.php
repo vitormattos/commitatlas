@@ -334,6 +334,25 @@ SQL);
         return array_slice(array_values($rows),0,$limit);
     }
 
+    /**
+     * Walk only the measured-account age index, independently of the much
+     * larger pending population. All measured tiers share the same key:
+     * one bounded age-range scan is cheaper than scanning that range three
+     * times. Order by sample window end rather than retry completion time.
+     */
+    private function staleCandidates(int $limit,int $now):array
+    {
+        if($limit<=0)return [];
+        $pdo=$this->db->pdo;
+        $sample='COALESCE(window_end,metrics_at)';
+        $q=$pdo->prepare("SELECT id,login,bot,failures,profile_at FROM actors
+            WHERE metrics_at IS NOT NULL AND failures=0 AND next_attempt<=CAST(? AS INTEGER)
+            AND $sample<? AND (seen_at>$sample OR (COALESCE(all_contributions,0)>0 AND $sample<?) OR $sample<?)
+            ORDER BY $sample,id LIMIT $limit");
+        $q->execute([$now,gmdate('Y-m-d\\TH:i:s\\Z',$now-7*86400),gmdate('Y-m-d\\TH:i:s\\Z',$now-30*86400),gmdate('Y-m-d\\TH:i:s\\Z',$now-90*86400)]);
+        return $q->fetchAll();
+    }
+
     public function annualCandidates(int $limit,int $now):array
     {
         $pdo=$this->db->pdo;
@@ -349,11 +368,10 @@ SQL);
         $retryLimit=max(1,(int)ceil($limit*0.20));
         $retryRows=$pdo->query('SELECT id,login,bot,failures,profile_at FROM actors WHERE '.$condition.' AND failures>0 ORDER BY next_attempt,id LIMIT '.$limit)->fetchAll();
         $normalLimit=$retryRows ? max(0,$limit-$retryLimit) : $limit;
-        $condition.=' AND failures=0';
-        $select='SELECT id,login,bot,failures,profile_at FROM actors WHERE '.$condition;
+        // Pending candidates need no measured-sample OR predicate.
+        $select='SELECT id,login,bot,failures,profile_at FROM actors WHERE next_attempt <= '.$now.' AND failures=0';
         $recent=$pdo->query($select.' AND metrics_at IS NULL AND seen_at > '.$pdo->quote(gmdate('Y-m-d',$now-7*86400))." AND seen_at>'1970-01-01T00:00:00Z' ORDER BY seen_at DESC,id LIMIT ".(int)ceil($normalLimit*0.25))->fetchAll();
         $active=$pdo->query('SELECT a.id,a.login,a.bot,a.failures,a.profile_at FROM rolling r JOIN actors a ON a.id=r.actor_id WHERE a.next_attempt <= '.$now.' AND a.failures=0 AND a.metrics_at IS NULL ORDER BY r.score DESC,r.actor_id LIMIT '.(int)ceil($normalLimit*0.30))->fetchAll();
-        $stale=$pdo->query($select.' AND metrics_at IS NOT NULL ORDER BY metrics_at,id LIMIT '.(int)ceil($normalLimit*0.10))->fetchAll();
         // Avoid sorting the entire unmeasured population by COALESCE(metrics_at).
         $old=$pdo->query($select.' AND metrics_at IS NULL ORDER BY id LIMIT '.$normalLimit)->fetchAll();
         if($normalLimit>=100){
@@ -368,10 +386,7 @@ SQL);
             }
             $old=array_values($mixed);
         }
-        if(count($old)<$normalLimit){
-            $extra=$pdo->query($select.' AND metrics_at IS NOT NULL ORDER BY metrics_at,id LIMIT '.$normalLimit)->fetchAll();
-            $stale=array_slice($extra,0,$normalLimit);
-        }
+        $stale=$this->staleCandidates(count($old)<$normalLimit?$normalLimit:(int)ceil($normalLimit*0.10),$now);
         return [$recent,$active,$stale,$old,$retryRows,$normalLimit,$retryLimit];
     }
 

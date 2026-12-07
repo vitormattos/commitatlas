@@ -7,7 +7,7 @@ import {gzipSync} from 'node:zlib';
 const plain=await fs.readFile(new URL('../source/assets/site.js',import.meta.url),'utf8');
 const end=plain.indexOf("$('lookup').addEventListener");
 assert.ok(end>0);
-const program=plain.slice(0,end)+'\nthis.setManifest=m=>{manifest=m;chunkCache.clear();catalogCache.clear();};this.api={get,cached,profileRows,rankingRows,versionGroup,lookupProfiles,decodeRanks,decodeProfiles,countryUrl,routeState,navigateRegion,account,regionSummary,renderSummary,decodeRankOrdinals,decodeRankReferences,decodeRankCounts};';
+const program=plain.slice(0,end)+'\nthis.setManifest=m=>{manifest=m;chunkCache.clear();catalogCache.clear();};this.api={get,cached,profileRows,rankingRows,versionGroup,lookupProfiles,decodeRanks,decodeProfiles,countryUrl,routeState,navigateRegion,account,regionSummary,renderSummary,decodeRankOrdinals,decodeRankReferences,decodeRankCounts,locateRank,profileUrl,compareRank};';
 const encode=value=>Buffer.from(JSON.stringify(value));
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex').slice(0,32);
 const payloads=new Map();
@@ -162,7 +162,7 @@ const regionFixture={
     window_start:'2025-12-06',window_end:'2026-12-06',window_end_exclusive:true,current_day_hours:12,
     regions:{
         world:{name:'Worldwide',metrics:{events:{count:1000,positive_count:700},commits:{count:400}}},
-        BR:{name:'Brazil',metrics:{events:{count:60,positive_count:42},commits:{count:21}}},
+        BR:{name:'Brazil',freshness:{known:21,within_7_days:13,due:5},metrics:{events:{count:60,positive_count:42},commits:{count:21}}},
         GB:{name:'United Kingdom',metrics:{events:{count:40,zero_count:10},commits:{count:15}}},
         ZZ:{name:'Unknown / unresolved location',metrics:{events:{count:900,positive_count:628},commits:{count:364}}},
         PT:{name:'Portugal',metrics:{events:{count:0},commits:{count:0}}}
@@ -180,6 +180,8 @@ assert.equal(elements.hours.textContent,'42');
 assert.equal(elements['activity-label'].textContent,'Accounts with observed activity');
 assert.ok(elements.coverage.textContent.includes('39 accounts awaiting'));
 assert.ok(elements.coverage.textContent.includes('35%'));
+assert.ok(elements.coverage.textContent.includes('13 of 21 official samples'));
+assert.ok(elements.coverage.textContent.includes('5 due for refresh'));
 assert.ok(!elements.coverage.textContent.includes('3,000 archive hours'));
 assert.ok(!elements.coverage.textContent.includes('800 locations checked'));
 renderSummary('GB');
@@ -209,3 +211,16 @@ assert.equal(JSON.stringify(ctx.api.decodeRankCounts({runs:[5,2,0,3]},5)),JSON.s
 assert.throws(()=>ctx.api.decodeRankCounts({runs:[1,6]},5),/Invalid rank count run/);
 assert.throws(()=>ctx.api.decodeRankOrdinals({r:Buffer.from([20]).toString('base64'),n:1}),/out of range/);
 console.log('Hybrid rank references and run-length vectors passed.');
+
+ctx.setManifest({...schema7,chunk_size:2,page_size:2,regions:{
+  world:{name:'Worldwide',metrics:{events:{count:5,positive_count:2,zero_count:3,zero_from_profiles:true}}}
+}});
+const rank=await ctx.api.locateRank('world','events',{login:'aaa',events:1,country:'ZZ'});
+assert.equal(rank.rank,2);assert.equal(rank.page,1);
+const zero=await ctx.api.locateRank('world','events',{login:'beta',events:0,country:'ZZ'});
+assert.equal(zero.rank,5);assert.equal(zero.page,3);
+assert.equal(await ctx.api.locateRank('world','events',{login:'not-found',events:0,country:'ZZ'}),null);
+assert.equal(await ctx.api.locateRank('world','events',{login:'aaa',events:null,country:'ZZ'}),null);
+assert.equal(await ctx.api.locateRank('BR','events',{login:'aaa',events:1,country:'ZZ'}),null);
+assert.equal(ctx.api.profileUrl('Alice','BR','commits',3).href,'https://test.invalid/br/?metric=commits&page=3&user=alice#profile');
+console.log('Rank locator searches shared ordered streams including zero values; shareable profile URLs passed.');

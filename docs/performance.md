@@ -676,3 +676,37 @@ eight profiles. Different request-time snapshots or boundary/provider
 semantics can invalidate a rolling sum. Do not publish incremental
 estimates as authoritative annual GitHub metrics. Retain full dated
 measurements and existing exact incremental observed-event counters.
+
+## Lessons from Git City (2026-12-06)
+
+Upstream reference: https://github.com/srizzon/git-city (AGPL-3.0).
+Relevant files: src/lib/github-api.ts, src/lib/contribution-refresh.ts,
+src/app/api/cron/refresh-buildings/route.ts, and
+supabase/migrations/172_lighter_rank_recalc.sql. Its calendar-year cache
+reduces lifetime contribution refreshes, but cannot be substituted for
+our exact trailing 365 completed UTC days. Past contributions can also
+change retroactively; our previous live additivity test found a calendar
+and restricted-count discrepancy. No upstream source was copied.
+
+Git City's indexed, bounded freshness cohorts motivated separating pending,
+retry and measured queues. In SQLite all measured age tiers can use the
+same expression index, so scanning them three times is unnecessary.
+Replace the metrics_at index with a partial index on
+COALESCE(window_end,metrics_at) WHERE metrics_at IS NOT NULL. A measured
+range walk filters by the existing activity-based TTL and orders by actual
+sample end, not retry completion time. A real 832,547-account historical
+fixture (1,747 measured accounts, synthetic aging of two subsets, 1,114
+eligible) confirmed equivalent eligible sets. The first three-query
+experiment was slower (7.36 ms versus 4.20 ms); the final single range
+query was 4.05 ms versus 5.15 ms, medians of 40 alternating runs. This
+measures local queue selection, not end-to-end GraphQL performance.
+
+Freshness is now reported for each region and globally from measured rows:
+official samples, samples ending within seven days, and samples due under
+the 7/30/90-day policy. Profile URLs and exact indexed rank lookup are
+client-side: the existing sorted streams are searched by block boundary,
+including the shared zero tail. No per-user HTML files, additional rank
+index, external API calls or tracking of visitor activity are required.
+If a login corresponds to multiple immutable IDs, do not assign a single
+position. Unknown official counts remain pending. No 3D/game infrastructure,
+lifetime rankings or follower cutoffs were introduced.

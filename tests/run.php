@@ -387,6 +387,11 @@ try {
         $freshDb->actorStatement()->execute(['id'=>$id,'login'=>'age-'.$id,'bot'=>0,'seen'=>$active?$date:'1970-01-01T00:00:00Z','source'=>'fixture']);
         if($value!==null)$freshDb->pdo->prepare('UPDATE actors SET commits=?,contributions=?,all_contributions=?,metrics_at=?,window_end=? WHERE id=?')->execute([$value,$value,$value,$sample,$sample,$id]);
     }
+    $agePlan=$freshDb->pdo->query("EXPLAIN QUERY PLAN SELECT id FROM actors WHERE metrics_at IS NOT NULL AND COALESCE(window_end,metrics_at)<'2099-01-01' ORDER BY COALESCE(window_end,metrics_at),id LIMIT 10")->fetchAll();
+    check(str_contains(json_encode($agePlan),'actors_sample_age'),'Stale candidates use measured window age index');
+    $beforeRefresh=(new Exporter($freshDb,false))->write($dir.'/freshness-public');
+    check($beforeRefresh['regions']['world']['freshness']===['known'=>6,'within_7_days'=>1,'due'=>3],'Freshness distinguishes recent, due and not-yet-due official samples');
+    check($beforeRefresh['regions']['ZZ']['freshness']===$beforeRefresh['regions']['world']['freshness'],'Unresolved regional freshness agrees with its own population');
     $freshMock=new class implements GitHubApi {
         public array $ids=[];
         public function github(string $path,?array $body=null):array{

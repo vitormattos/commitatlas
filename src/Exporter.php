@@ -114,6 +114,29 @@ final class Exporter
             $regions[$code]=$code==='ZZ'?'Unknown / unresolved location':Country::name($code);
         }
         foreach($regions as $region=>$label)$manifest['regions'][$region]=['name'=>$label,'metrics'=>[]];
+        // Freshness is a property of the dated official sample, not a
+        // second measure of historical activity. Only measured rows are read.
+        $age7=$pdo->quote(gmdate('Y-m-d\\TH:i:s\\Z',time()-7*86400));
+        $age30=$pdo->quote(gmdate('Y-m-d\\TH:i:s\\Z',time()-30*86400));
+        $age90=$pdo->quote(gmdate('Y-m-d\\TH:i:s\\Z',time()-90*86400));
+        $sample='COALESCE(window_end,metrics_at)';
+        $freshness=['known'=>0,'within_7_days'=>0,'due'=>0];
+        foreach($manifest['regions'] as &$region)$region['freshness']=$freshness;
+        unset($region);
+        $sql="SELECT country,COUNT(*) AS known,
+            SUM($sample>=$age7) AS within_7_days,
+            SUM($sample<$age7 AND (seen_at>$sample OR (COALESCE(all_contributions,0)>0 AND $sample<$age30) OR $sample<$age90)) AS due
+            FROM actors WHERE metrics_at IS NOT NULL AND commits IS NOT NULL GROUP BY country";
+        foreach($pdo->query($sql) as $row){
+            $counts=[];
+            foreach(array_keys($freshness) as $key){
+                $counts[$key]=(int)$row[$key];
+                $freshness[$key]+=$counts[$key];
+            }
+            $manifest['regions'][$row['country']]['freshness']=$counts;
+        }
+        $manifest['regions']['world']['freshness']=$freshness;
+        $manifest['metrics_fresh']=$freshness['within_7_days'];
         // If unknown-location accounts dominate a stream, materializing that
         // almost-identical region twice wastes both storage and sorting time.
         // Use sparse per-chunk prefix counts over the already sorted global data.

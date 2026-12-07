@@ -54,7 +54,7 @@ CREATE TABLE IF NOT EXISTS rolling (
 );
 CREATE INDEX IF NOT EXISTS rolling_priority ON rolling(score DESC);
 CREATE INDEX IF NOT EXISTS actors_pending_active ON actors(seen_at DESC) WHERE metrics_at IS NULL AND failures=0 AND seen_at>'1970-01-01T00:00:00Z';
-CREATE INDEX IF NOT EXISTS actors_measured_age ON actors(metrics_at) WHERE metrics_at IS NOT NULL;
+CREATE INDEX IF NOT EXISTS actors_sample_age ON actors(COALESCE(window_end,metrics_at)) WHERE metrics_at IS NOT NULL;
 CREATE INDEX IF NOT EXISTS actors_country_pending ON actors(country) WHERE country<>'ZZ' AND metrics_at IS NULL AND failures=0;
 CREATE TABLE IF NOT EXISTS archive_stats (
     hour TEXT PRIMARY KEY REFERENCES hours(hour) ON DELETE CASCADE,
@@ -160,7 +160,7 @@ SQL);
         $indexes=[
             'rolling_priority'=>'CREATE INDEX rolling_priority ON rolling(score DESC)',
             'actors_pending_active'=>"CREATE INDEX actors_pending_active ON actors(seen_at DESC) WHERE metrics_at IS NULL AND failures=0 AND seen_at>'1970-01-01T00:00:00Z'",
-            'actors_measured_age'=>'CREATE INDEX actors_measured_age ON actors(metrics_at) WHERE metrics_at IS NOT NULL',
+            'actors_sample_age'=>'CREATE INDEX actors_sample_age ON actors(COALESCE(window_end,metrics_at)) WHERE metrics_at IS NOT NULL',
             'actors_retry_due'=>'CREATE INDEX actors_retry_due ON actors(next_attempt) WHERE failures>0',
         ];
         foreach($indexes as $name=>$sql){
@@ -202,6 +202,7 @@ SQL);
             $stmt=$pdo->prepare('DELETE FROM metric_parts WHERE window_end<?');
             $stmt->execute([gmdate('Y-m-d\\TH:i:s\\Z',self::clock()-7*86400)]);
             $pdo->exec('DROP TABLE IF EXISTS snapshots');
+            $pdo->exec('DROP INDEX IF EXISTS actors_measured_age');
             $pdo->exec('DROP INDEX IF EXISTS actors_queue');
             $pdo->exec('DROP INDEX IF EXISTS actors_unmeasured_seen');
             $indexChanged=$this->compactIndexes();

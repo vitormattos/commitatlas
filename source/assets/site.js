@@ -317,6 +317,41 @@ async function rankingRows(region,metric,info,offset,size,signal) {
     return rows;
 }
 
+// Locate a known account in the existing ordered rank stream. No extra
+// per-account rank index, API call, or linear scan is needed.
+function compareRank(row,login,value){
+    if(row[2]!==value)return row[2]>value?-1:1;
+    const a=row[0].toLowerCase(),b=login.toLowerCase();
+    return a===b?0:(a<b?-1:1);
+}
+async function locateRank(region,metric,profile,signal){
+    const info=manifest.regions[region]?.metrics?.[metric],value=profile[metric];
+    if(!info||!info.count||!Number.isSafeInteger(value)||value<0||
+       (region!=='world'&&profile.country!==region))return null;
+    const blockSize=manifest.chunk_size||manifest.page_size;
+    // Lower-bound search on each logical block's last record. Shared zero
+    // tails and sparse country streams use the same rankingRows abstraction.
+    let lo=0,hi=Math.ceil(info.count/blockSize);
+    while(lo<hi){
+        const mid=Math.floor((lo+hi)/2),last=Math.min(info.count,(mid+1)*blockSize)-1;
+        const [row]=await rankingRows(region,metric,info,last,1,signal);
+        if(!row)throw new Error('Incomplete rank search block');
+        if(compareRank(row,profile.login,value)<0)lo=mid+1;
+        else hi=mid;
+    }
+    const offset=lo*blockSize;
+    if(offset>=info.count)return null;
+    const rows=await rankingRows(region,metric,info,offset,Math.min(blockSize,info.count-offset),signal);
+    let left=0,right=rows.length;
+    while(left<right){
+        const mid=Math.floor((left+right)/2);
+        if(compareRank(rows[mid],profile.login,value)<0)left=mid+1;
+        else right=mid;
+    }
+    if(left>=rows.length||compareRank(rows[left],profile.login,value)!==0)return null;
+    const rank=offset+left+1;
+    return {rank,page:Math.ceil(rank/manifest.page_size)};
+}
 function countryUrl(code){
     return new URL(code==='world'?'./':code.toLowerCase()+'/',siteRoot);
 }
@@ -324,6 +359,14 @@ function countryUrl(code){
 // country link, rather than only replacing the current ranking.
 function navigateRegion(){
     location.assign(countryUrl($('region').value).href);
+}
+function profileUrl(login,region='world',metric=null,page=1){
+    const url=countryUrl(region);
+    if(metric)url.searchParams.set('metric',metric);
+    if(page>1)url.searchParams.set('page',String(page));
+    url.searchParams.set('user',login.toLowerCase());
+    url.hash='profile';
+    return url;
 }
 function routeState(){
     const url=new URL(location.href);
@@ -383,6 +426,10 @@ function renderSummary(code){
         coverage+=' UTC window: '+manifest.window_start+' through '+manifest.window_end+' (exclusive).';
         if(summary.world)coverage+=' '+number(manifest.current_day_hours||0)+' current-day archive hours staged for the next UTC day.';
     }
+    const freshness=manifest.regions[code]?.freshness;
+    if(freshness?.known){
+        coverage+=' '+number(freshness.within_7_days)+' of '+number(freshness.known)+' official samples end within the last 7 days; '+number(freshness.due)+' due for refresh under the activity-based policy.';
+    }
     $('coverage').textContent=coverage+' Generated '+manifest.generated_at+'.';
 }
 function applyRoute(){
@@ -405,6 +452,8 @@ function saveRoute(){
     const url=countryUrl(region);
     url.searchParams.set('metric',$('metric').value);
     if(Number($('page').value)>1)url.searchParams.set('page',$('page').value);
+    const selected=new URL(location.href).searchParams.get('user');
+    if(selected&&/^[a-z0-9_-]+(?:\[bot\])?$/i.test(selected))url.searchParams.set('user',selected.toLowerCase());
     if(url.href!==location.href)history.pushState(null,'',url);
     document.title=(region==='world'?'Worldwide':manifest.regions[region].name)+' · CommitAtlas';
     const heading=document.querySelector('.intro h1');if(heading)heading.textContent=(region==='world'?'Worldwide':manifest.regions[region].name)+' — GitHub activity rankings';
@@ -432,6 +481,10 @@ async function render(updateRoute=false) {
             const tr=el('tr');
             tr.append(el('td',number((page-1)*manifest.page_size+i+1)));
             const user=el('td');user.append(account(login));
+            const details=el('a','Details','profile-link');
+            details.href=profileUrl(login,region,metric,page).href;
+            details.setAttribute('aria-label','CommitAtlas profile for '+login);
+            user.append(details);
             if(bot) user.append(el('span',' · bot','tag'));
             const cell=el('td'),countryLink=el('a',country==='ZZ'?'Unknown':country);
             countryLink.href=countryUrl(country).href;
@@ -446,16 +499,21 @@ async function render(updateRoute=false) {
         if(seq===sequence) $('ranking-status').textContent='Unable to load this page. '+error.message;
     }
 }
-$('lookup').addEventListener('submit',async event=>{
-    event.preventDefault();
+async function showProfile(name,updateUrl=false){
+    name=name.trim().toLowerCase();
+    $('login').value=name;
     const seq=++lookupSequence;
     lookupRequest?.abort();
     lookupRequest=new AbortController();
     const signal=lookupRequest.signal;
-    const name=$('login').value.trim().toLowerCase(), target=$('profile');
+    const target=$('profile');
     if(!manifest){target.replaceChildren(el('p','Dataset not loaded yet.'));return;}
     target.replaceChildren(el('p','Looking up '+name+'…'));
     if(!/^[a-z0-9_-]+(?:\[bot\])?$/.test(name)) {target.replaceChildren(el('p','Invalid GitHub login.'));return;}
+    if(updateUrl){
+        const url=profileUrl(name,$('region').value,$('metric').value,Number($('page').value)||1);
+        if(url.href!==location.href)history.pushState(null,'',url);
+    }
     try {
         const rows=await lookupProfiles(name,signal);
         if(seq!==lookupSequence||$('login').value.trim().toLowerCase()!==name)return;
@@ -469,10 +527,53 @@ $('lookup').addEventListener('submit',async event=>{
                 const cell=el('div',label);cell.append(el('strong',row[metric]===null?'Pending':number(row[metric])));grid.append(cell);
             }
             target.append(title,el('p','GitHub ID: '+row.id+' · Country: '+(row.country==='ZZ'?'Unknown':row.country)+' · GitHub sample: '+(row.metrics_at||'Pending')+' · Window: '+(row.window_start||'Unknown')+' — '+(row.window_end||'Unknown')),grid);
+            if(rows.length===1){
+                const controls=el('div',undefined,'profile-position');
+                const metricSelect=el('select');
+                metricSelect.setAttribute('aria-label','Ranking metric');
+                for(const [metric,label] of Object.entries(manifest.metrics))if(Number.isSafeInteger(row[metric]))option(metricSelect,metric,label);
+                if(Number.isSafeInteger(row[$('metric').value]))metricSelect.value=$('metric').value;
+                const result=el('p');
+                result.setAttribute('role','status');
+                for(const region of [...new Set(['world',row.country])]){
+                    if(!manifest.regions[region])continue;
+                    const button=el('button','Find '+(region==='world'?'worldwide':region)+' rank');
+                    button.type='button';
+                    button.addEventListener('click',async()=>{
+                        const chosen=metricSelect.value;
+                        if(!chosen)return;
+                        button.disabled=true;result.textContent='Finding position…';
+                        try{
+                            const found=await locateRank(region,chosen,row,signal);
+                            if(signal.aborted)return;
+                            result.replaceChildren();
+                            if(!found){result.textContent='No position in this snapshot.';return;}
+                            const label=(manifest.regions[region]?.name||region)+' · '+manifest.metrics[chosen];
+                            const link=el('a',label+': #'+number(found.rank)+' (page '+number(found.page)+')');
+                            const url=profileUrl(row.login,region,chosen,found.page);
+                            url.hash='ranking-status';
+                            link.href=url.href;
+                            result.append(link,el('span',' · Position among indexed accounts with this metric, not a global census.'));
+                        }catch(error){if(!signal.aborted)result.textContent='Position unavailable: '+error.message;}
+                        finally{button.disabled=false;}
+                    });
+                    controls.append(button);
+                }
+                controls.prepend(metricSelect);
+                target.append(controls,result);
+            }
         }
     }catch(error){
         if(seq===lookupSequence&&!signal.aborted&&$('login').value.trim().toLowerCase()===name)target.replaceChildren(el('p','Lookup unavailable: '+error.message,'error'));
     }
+}
+function profileFromRoute(){
+    const name=new URL(location.href).searchParams.get('user');
+    if(name&&name.length<=80){showProfile(name);return;}
+    ++lookupSequence;lookupRequest?.abort();$('login').value='';$('profile').replaceChildren();
+}
+$('lookup').addEventListener('submit',event=>{
+    event.preventDefault();showProfile($('login').value,true);
 });
 async function init() {
     try{
@@ -486,7 +587,8 @@ async function init() {
         $('next').addEventListener('click',()=>{$('page').value=Number($('page').value)+1;render(true);});
         $('go').addEventListener('click',()=>render(true));
         $('page').addEventListener('keydown',e=>{if(e.key==='Enter')render(true);});
-        window.addEventListener('popstate',()=>{applyRoute();render();});
+        window.addEventListener('popstate',()=>{applyRoute();render();profileFromRoute();});
+        profileFromRoute();
         await render();
     }catch(error){$('coverage').textContent='Dataset unavailable. '+error.message;}
 }
