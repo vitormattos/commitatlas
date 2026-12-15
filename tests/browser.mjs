@@ -228,3 +228,21 @@ assert.equal(await ctx.api.locateRank('world','events',{login:'aaa',events:null,
 assert.equal(await ctx.api.locateRank('BR','events',{login:'aaa',events:1,country:'ZZ'}),null);
 assert.equal(ctx.api.profileUrl('Alice','BR','commits',3).href,'https://test.invalid/br/?metric=commits&page=3&user=alice#profile');
 console.log('Rank locator searches shared ordered streams including zero values; shareable profile URLs passed.');
+
+const packed=Buffer.alloc(20);
+[10,11,12,13,4294967295].forEach((id,i)=>packed.writeUInt32LE(id,i*4));
+ctx.setManifest({...schema7,schema:9,accounts:5,profile_chunk_size:3,chunk_size:2});
+const packedFixture=Buffer.alloc(12);
+[10,11,4294967295].forEach((id,i)=>packedFixture.writeUInt32LE(id,i*4));
+const decoded=ctx.api.decodeProfiles([{u32:packedFixture.toString('base64'),n:3},['aaa','bbb','ccc'],{}]);
+assert.equal(JSON.stringify(decoded.map(r=>r.id)),JSON.stringify([10,11,4294967295]));
+assert.throws(()=>ctx.api.decodeProfiles([{u32:'AA==',n:1},['aaa'],{}]),/Invalid packed profile ID length/);
+payloads.set('/data/rank/world/profiles/1.json.gz',gzipSync(encode([[10,11,12],['aaa','Alice','alice'],{events:[1,2,0]}])));
+payloads.set('/data/rank/world/profiles/2.json.gz',gzipSync(encode([[13,14],['beta','zulu'],{events:[0,2]}])));
+payloads.set('/data/rank/world/events_ties/2.json.gz',gzipSync(encode([[1,1],[2,2]])));
+payloads.set('/data/rank/world/events_ties/1.json.gz',gzipSync(encode([[1,1]])));
+payloads.set('/data/rank/world/zero-index.json.gz',gzipSync(encode({events:[[1,1],[2,2]]})));
+const shared={count:5,positive_count:3,materialized_count:0,shared_values:[[2,2],[1,1]],zero_count:2,zero_from_profiles:true};
+const mixed=await rankingRows('world','events',shared,1,4);
+assert.equal(JSON.stringify(mixed.map(r=>[r[0],r[2]])),JSON.stringify([['zulu',2],['aaa',1],['alice',0],['beta',0]]));
+console.log('Packed IDs and dense positive tie pagination verified across profile blocks and zero tail.');

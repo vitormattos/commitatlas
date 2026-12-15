@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
 require dirname(__DIR__).'/vendor/autoload.php';
-use CommitAtlas\{Archive,ArchiveQuality,ArchiveRunner,AssetVersions,BulkImport,CheckpointJournal,Country,CycleBudget,DailyCodec,DailyPack,Database,Delta,Exporter,GeoDiscovery,GitHub,GitHubApi,Http,MetricsDelta,Publication,RankCodec,Reconcile,Recovery,ReviewRepair};
+use CommitAtlas\{Archive,ArchiveQuality,ArchiveRunner,AssetVersions,BulkImport,CheckpointJournal,Country,CycleBudget,DailyCodec,DailyPack,Database,Delta,Exporter,GeoDiscovery,GitHub,GitHubApi,Http,MetricsDelta,ProfileCodec,Publication,RankCodec,Reconcile,Recovery,ReviewRepair};
 function check(bool $value,string $message):void { if(!$value)throw new RuntimeException($message); }
 $db=new Database(':memory:');
 $archive=new Archive($db,new Http());
@@ -99,10 +99,13 @@ try {
     check($m['metrics_known']===2,'Unknown counts are not zero');
     check($m['regions']['world']['metrics']['pushes']['positive_count']===1 && $m['regions']['world']['metrics']['pushes']['zero_count']===259,'Zero tail keeps all known zero values');
     $zeroRows=json_decode(gzdecode(file_get_contents($dir.'/public/rank/world/profiles/1.json.gz')),true);
-    check(count($zeroRows[0])===260,'Shared rows contain each eligible account once');
+    check($zeroRows[0]['n']===260 && count($zeroRows[1])===260,'Shared rows contain each eligible account once');
+    $packedIds=array_values(unpack('V*',base64_decode($zeroRows[0]['u32'],true)));
+    $expectedIds=array_map('intval',$db->pdo->query('SELECT id FROM actors ORDER BY login COLLATE NOCASE,id')->fetchAll(PDO::FETCH_COLUMN));
+    check($packedIds===$expectedIds,'Packed uint32 account IDs preserve exact ordered identity');
     $idx=json_decode(gzdecode(file_get_contents($dir.'/public/rank/world/zero-index.json.gz')),true);
     check($idx['pushes'][0]===[1,259] && $idx['reviews'][0]===[1,260],'Exact prefix counts for zero ranks');
-    check($m['schema']===8 && $m['compression']==='gzip','Compressed schema');
+    check($m['schema']===9 && $m['compression']==='gzip','Compressed schema');
     check($m['regions']['BR']['metrics']['commits']['count']===2,'Global and regional ranks agree');
     check((int)$db->pdo->query('SELECT SUM(events) FROM rolling')->fetchColumn()===2,'Rolling counter agrees with archive');
     $db->syncRolling(gmdate('Y-m-d',time()+86400));
@@ -133,7 +136,7 @@ try {
     check(AssetVersions::digest($plain)===$versions[basename($path)],'Profile bytes match catalog digest');
     $decoded=json_decode($plain,true);
     $index=array_search('zero-followers',$decoded[1],true);
-    check($index!==false && $decoded[0][$index]===1,'Columnar profile retains immutable ID');
+    check($index!==false && $packedIds[$index]===1,'Columnar profile retains immutable ID');
     check(AssetVersions::group('rank/world/events/128.json')==='rank/world/events/0' && AssetVersions::group('rank/world/events/129.json')==='rank/world/events/1','Bounded version catalogs');
     check(GitHub::tuneActiveBatch(2,2,2,2.0,false)===3,'Fast complete active batch can grow');
     check(GitHub::tuneActiveBatch(8,8,8,2.0,false)===8,'Active batch has an independent safety cap');
@@ -315,6 +318,10 @@ try {
     check(CycleBudget::annualRemaining($at+2700,$at+181+120+86,true)===2313,'Unused discovery reservations are returned to annual collection');
     check(CycleBudget::annualRemaining($at+245,$at+20,false)===180,'Smoke annual work remains bounded');
     check(CycleBudget::annualRemaining($at+2700,$at+2701,true)===0,'No API work after the deadline');
+    check(CycleBudget::geoTopUpSeconds($at+2700,$at+1888,true)===807,'Reuse idle time in the latest measured production cycle for geography');
+    check(CycleBudget::geoTopUpSeconds($at+2700,$at+2690,true)===0,'Do not start a new geography lane near the deadline');
+    check(CycleBudget::geoTopUpSeconds($at+2700,$at+1888,false)===0,'Smoke collection remains bounded');
+
     $large=CycleBudget::archive(['historical_budget'=>144,'mirror_budget'=>24,'hours'=>168,'elapsed_seconds'=>240]);
     check($large['historical']>144 && $large['mirror']>24 && $large['seconds']===1500,'Fast archive grows without more concurrency');
     $small=CycleBudget::archive(['historical_budget'=>144,'mirror_budget'=>24,'hours'=>50,'elapsed_seconds'=>200,'stop_reasons'=>['disk_reserve']]);
@@ -385,6 +392,26 @@ try {
     $fair=[];
     foreach([4,8,12,16] as $turn)$fair[]=GeoDiscovery::selectGroup($schedulerGroups,$schedulerRanges,$estimates,$cursor,$turn,$at);
     check($fair===array_keys($schedulerGroups),'Round-robin reserve services every country even during large-population backfill');
+    $denseDb=new Database(':memory:');
+    $denseDb->syncRolling();
+    $denseDb->pdo->exec("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<12000)
+        INSERT INTO actors(id,login,country,seen_at,discovery)
+        SELECT i,printf('dense-%05d',i),CASE WHEN i%10=0 THEN 'BR' ELSE 'ZZ' END,'2026-01-01T00:00:00Z','fixture' FROM n");
+    $denseDb->pdo->exec("INSERT INTO rolling(actor_id,events,pushes,prs,issues,reviews)
+        SELECT id,CASE WHEN id<=4000 THEN 1 WHEN id<=8000 THEN 2 WHEN id<=8100 THEN 3 ELSE 0 END,
+        CASE WHEN id<=8000 THEN 1 ELSE 0 END,0,0,0 FROM actors");
+    $dense=(new Exporter($denseDb,false))->write($dir.'/dense-ties');
+    $wi=$dense['regions']['world']['metrics']['events'];
+    $zi=$dense['regions']['ZZ']['metrics']['events'];
+    check($wi['materialized_count']===100 && $wi['shared_values']===[[2,4000],[1,4000]] && $wi['zero_count']===3900 && $wi['count']===12000,'Dense tie suffix preserves global positive and zero positions');
+    check($zi['materialized_count']===90 && $zi['shared_values']===[[2,3600],[1,3600]] && $zi['count']===10800,'Dense unknown stream shares profiles independently');
+    check($dense['regions']['BR']['metrics']['events']['count']===1200 && !isset($dense['regions']['BR']['metrics']['events']['shared_values']),'Sparse country ranking stays self-contained');
+    $tie=json_decode(file_get_contents($dir.'/dense-ties/rank/world/events_ties/1.json'),true);
+    check(end($tie)[1]===4000 && !file_exists($dir.'/dense-ties/rank/world/events/2.json'),'Tie index replaces duplicated rank chunks');
+    $largeIds=array_fill(0,100,['id'=>4294967296,'login'=>'large']);
+    foreach($largeIds as &$r)$r+=ProfileCodec::DEFAULTS;
+    unset($r);
+    check(is_array(ProfileCodec::encode($largeIds)[0]) && ProfileCodec::encode($largeIds)[0][0]===4294967296,'Larger account IDs retain exact array fallback');
     $ranks=[];
     for($i=0;$i<1000;$i++)$ranks[]=['user-'.$i,'ZZ',1,false,null,'pending',10000+$i];
     $ref=RankCodec::encode($ranks,2048);

@@ -120,7 +120,18 @@ function expandColumns(columns,defaults,n){
     return expanded;
 }
 function decodeProfiles(data){
-    const [ids,logins,columns]=data;
+    let [ids,logins,columns]=data;
+    if(!Array.isArray(ids)){
+        if(typeof ids?.u32!=='string'||!Number.isInteger(ids.n)||ids.n!==logins.length||ids.n<1||ids.n>(manifest.profile_chunk_size||4096))
+            throw new Error('Invalid packed profile IDs');
+        const raw=atob(ids.u32);
+        if(raw.length!==ids.n*4)throw new Error('Invalid packed profile ID length');
+        const values=new Uint8Array(raw.length);
+        for(let i=0;i<raw.length;i++)values[i]=raw.charCodeAt(i);
+        const view=new DataView(values.buffer);
+        ids=Array.from({length:ids.n},(_,i)=>view.getUint32(i*4,true));
+        if(ids.some(id=>id===0))throw new Error('Invalid profile ID');
+    }
     if(ids.length!==logins.length)throw new Error('Invalid profile block');
     return expandColumns(columns,manifest.profile_defaults,ids.length).map((r,i)=>({...r,id:ids[i],login:logins[i]}));
 }
@@ -278,7 +289,8 @@ async function rankingRows(region,metric,info,offset,size,signal) {
     const positive=info.positive_count??info.count;
     const stop=Math.min(offset+size,info.count);
     const rows=[];
-    const positiveEnd=Math.min(stop,positive);
+    const materialized=info.materialized_count??positive;
+    const positiveEnd=Math.min(stop,materialized);
     if(info.positive_from_world&&offset<positiveEnd){
         const index=await cached('rank/'+region+'/'+metric+'-index.json',signal);
         rows.push(...await indexedRows(index,offset,positiveEnd,
@@ -294,7 +306,25 @@ async function rankingRows(region,metric,info,offset,size,signal) {
             pos+=n;
         }
     }
-    if(stop<=positive||!info.zero_count)return rows;
+    if(info.shared_values&&stop>materialized&&offset<positive){
+        let base=materialized;
+        for(const [value,count] of info.shared_values){
+            const begin=Math.max(0,offset-base),end=Math.min(count,stop-base);
+            if(begin<end){
+                const index=await cached('rank/'+region+'/'+metric+'_ties/'+value+'.json',signal);
+                const matches=await indexedRows(index,begin,end,
+                    chunk=>'rank/world/profiles/'+chunk+'.json',
+                    r=>r[metric]===value&&(region==='world'||r.country===region),signal);
+                rows.push(...matches.map(r=>[r.login,r.country,value,Boolean(r.bot),r.metrics_at,r.status]));
+            }
+            base+=count;
+            if(base>=stop)break;
+        }
+    }
+    if(stop<=positive||!info.zero_count){
+        if(rows.length!==stop-offset)throw new Error('Incomplete ranking page');
+        return rows;
+    }
     const begin=Math.max(0,offset-positive), end=stop-positive;
     const index=(await cached('rank/'+region+'/zero-index.json',signal))[metric];
     if(info.zero_from_profiles){

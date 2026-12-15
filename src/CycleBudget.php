@@ -75,6 +75,14 @@ final class CycleBudget
         return max(0,min($full?2550:180,$deadline-$now));
     }
 
+    public static function geoTopUpSeconds(int $deadline,int $now,bool $full):int
+    {
+        // Use slack only after the annual lane finished its planned work.
+        // Keep the same per-request pacing and shared API cooldowns.
+        $seconds=min(1200,max(0,$deadline-$now-5));
+        return $full&&$seconds>=30?$seconds:0;
+    }
+
     public static function runApi(Database $db,string $token,bool $full):array
     {
         $now=time();
@@ -125,6 +133,20 @@ final class CycleBudget
            !($restAfter>$restBefore&&$restAfter>time())){
             $result['annual_budget_seconds']=$annualSeconds;
             $run('annual',fn()=>(new GitHub($db,new Http($token)))->refresh($plan['annual_limit'],$annualSeconds,$queues));
+        }
+        $extra=self::geoTopUpSeconds($deadline,time(),$full);
+        if($extra>0&&($result['lanes']['annual']['status']??null)==='completed'&&
+            ($result['lanes']['geo']['status']??null)==='completed'&&
+            max((int)$db->meta('search_retry_at','0'),(int)$db->meta('graphql_retry_at','0'),(int)$db->meta('rest_retry_at','0'))<=time()){
+            $run('geo_top_up',function()use($db,$token,$extra):void{
+                $first=json_decode($db->meta('last_geo','{}'),true)?:[];
+                $later=(new GeoDiscovery($db,new Http($token)))->run($extra,(int)ceil($extra/2.5));
+                foreach(['requests','estimate_requests','candidates','verified','resolved','unresolved','splits','incomplete','saturated','elapsed_seconds'] as $key)
+                    $later[$key]=($first[$key]??0)+($later[$key]??0);
+                $later['top_up_seconds']=$extra;
+                $later['http_initial']=$first['http']??null;
+                $db->setMeta('last_geo',json_encode($later,JSON_THROW_ON_ERROR));
+            });
         }
         $result['elapsed_seconds']=time()-$now;
         $db->setMeta('last_api_cycle',json_encode($result,JSON_THROW_ON_ERROR));

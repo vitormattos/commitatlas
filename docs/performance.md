@@ -817,3 +817,44 @@ rank-reference bound. All 832,547 decoded profiles and 8,335,952 positions
 across 512 ranking streams, including zero tails, matched exactly.
 Full-scale storage savings and end-to-end geography throughput remain
 to be verified on GitHub Actions.
+
+## Restore publication headroom (2026-12-15)
+
+The public site was stuck on December 9 (39,930,857 accounts, 22,495
+BR accounts, 898,688,654 payload bytes). Completed run 49541919984
+on December 15 preserved 48,078,057 accounts in its checkpoint,
+but skipped deployment after exporting 1,085,944,230 bytes. The
+900 MB preventive Pages budget is enforced by our workflow, not an
+upstream deployment rejection. The latest bounded API plan showed
+647,279 BR location-search candidates and a BR creation-date cursor
+in November 2024. Search candidates are not verified country totals.
+
+Schema 9 packs profile IDs into unsigned little-endian 32-bit vectors
+when the entire block fits, with an exact array fallback otherwise.
+In 48 sampled production profile blocks (196,608 profiles), this
+reduced gzip payload size by 9.1%. Dense low-value observed ranking
+suffixes use the canonical sorted profile stream with separate
+per-value prefix-count indexes, rather than repeating names or
+ordinals. Sparse country rankings remain materialized. The selection
+threshold is one account in 128 and at least 1,000 accounts for each
+consecutive low score; it is a density heuristic, not a worst-case
+browser fan-out bound.
+
+Real 832,547-account checkpoint, gzip 9:
+schema 8: 13,737,048 bytes / 1,951 files / 23.97 s;
+schema 9: 10,536,805 bytes / 850 files / 17.18 s.
+All 832,547 decoded profiles and 8,335,952 positions across 512
+regional/metric streams matched exactly. 2,251,994 shared tie
+positions were represented without duplicate rank chunks. Sample
+tie-page profile-block reads: median 1, p95 4, maximum 8.
+Actual production savings and fan-out need measurement; the benchmark
+does not prove the full 48M-account snapshot will fit.
+
+The API cycle now reuses remaining deadline slack after the annual
+lane completes, up to 1,200 additional seconds, for geographic
+discovery without increasing concurrency or shortening its pacing.
+The measured December 15 cycle used only 1,888 of 2,700 seconds,
+so the new scheduler would have reclaimed 807 seconds. Search and
+GraphQL/REST cooldowns remain shared. The pipeline logs country counts
+even if publication is blocked, and reports a blocked publication as
+a failure after the checkpoint and plans have been saved.

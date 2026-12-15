@@ -517,7 +517,7 @@ jobs:
 
         run: |
           php -d memory_limit=512M bin/atlas.php export state/public > state/manifest-summary.json
-          jq '{accounts,metrics_known,metrics_fresh,profiles_checked,archive,archive_failures,rest_cursor,last_discover,last_profiles,last_collect,last_refresh,last_api_merge,export}' state/manifest-summary.json
+          jq '{generated_at,accounts,metrics_known,metrics_fresh,profiles_checked,countries_resolved,country_counts:(.regions|with_entries(.value={indexed:.value.metrics.events.count,official:.value.metrics.commits.count})),geo_estimates,last_geo,last_api_cycle,archive,archive_failures,rest_cursor,last_discover,last_profiles,last_collect,last_refresh,last_api_merge,export}' state/manifest-summary.json
           jq -e '.accounts > 0' state/manifest-summary.json
           size=$(du -sb state/public | cut -f1)
           if [ "$ATLAS_GZIP_LEVEL" = 6 ] && [ "$size" -ge 900000000 ] && [ "$size" -lt 1050000000 ]; then
@@ -538,7 +538,8 @@ jobs:
           test -f build_production/assets/site.js
           size=$(du -sb state/public | cut -f1)
           if [ "$size" -ge 900000000 ]; then
-            echo "::warning::Dataset exceeded the Pages budget; preserving the checkpoint and the previous site. Do not provision external storage."
+            echo "::error::Dataset exceeded the Pages budget; the checkpoint was preserved but the public site is stale."
+            jq -r '"## Publication blocked by size\n\nCurrent collection: \(.generated_at), \(.accounts) accounts, Brazil: \(.regions.BR.metrics.events.count // 0) indexed accounts.\n\nData saved in checkpoint; public site remains on its earlier snapshot."' state/manifest-summary.json >> "$GITHUB_STEP_SUMMARY"
             echo "pages_ready=false" >> "$GITHUB_OUTPUT"
           else
             mv state/public build_production/data
@@ -548,6 +549,9 @@ jobs:
         if: steps.build.outputs.pages_ready == 'true'
         with:
           path: build_production
+      - name: Report publication capacity failure
+        if: steps.build.outputs.pages_ready == 'false'
+        run: exit 1
   deploy:
     if: needs.publish.outputs.pages_ready == 'true'
     needs: publish

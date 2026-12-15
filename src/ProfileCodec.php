@@ -14,7 +14,12 @@ final class ProfileCodec
 
     public static function encode(array $rows):array
     {
-        return [array_column($rows,'id'),array_column($rows,'login'),self::columns($rows,self::DEFAULTS)];
+        $ids=array_column($rows,'id');
+        // The normal GitHub numeric ID domain fits unsigned 32-bit integers.
+        // Keep the original exact array for small blocks or future larger IDs.
+        if(count($ids)>=100 && min($ids)>0 && max($ids)<=4294967295)
+            $ids=['u32'=>base64_encode(pack('V*',...$ids)),'n'=>count($ids)];
+        return [$ids,array_column($rows,'login'),self::columns($rows,self::DEFAULTS)];
     }
 
     public static function columns(array $rows,array $defaults):array|\stdClass
