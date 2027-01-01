@@ -257,7 +257,8 @@ try {
     check($before===$after && $ir['indexes_changed'],'Slim indexes preserve deterministic queue order');
     check(count($indexDb->pdo->query('PRAGMA index_info(actors_pending_active)')->fetchAll())===1,'Implicit rowid provides tie-break');
     check(!(bool)$indexDb->pdo->query("SELECT 1 FROM sqlite_master WHERE name='actors_pending_id'")->fetchColumn(),'Dense pending ID index removed');
-    $indexDb->pdo->exec("UPDATE actors SET metrics_at='2026-01-01' WHERE id<=1000");
+    // Keep the samples inside the rolling window: compact() expires older ones.
+    $indexDb->pdo->prepare('UPDATE actors SET metrics_at=? WHERE id<=1000')->execute([$date]);
     $indexDb->compact();
     check((bool)$indexDb->pdo->query("SELECT 1 FROM sqlite_master WHERE name='actors_pending_id'")->fetchColumn(),'Sparse pending ID index restored when useful');
     $recPath=$dir.'/recovery.sqlite';
